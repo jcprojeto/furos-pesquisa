@@ -181,5 +181,19 @@ const Export = {
     if (P && P.Share && Capacitor.isNativePlatform()) return P.Share.share({ text, dialogTitle: 'Enviar resumo' });
     try { await navigator.clipboard.writeText(text); toast('Resumo copiado'); } catch { prompt('Copie o resumo:', text); }
   },
+  // ZIP com os furos finalizados: planilha Excel, relatórios PDF, fotos organizadas e KML
+  async finishedZip(holes, withPdf, onStatus = () => {}) {
+    const zip = new JSZip(), d = new Date().toISOString().slice(0, 10);
+    onStatus('Planilha…'); zip.file(`Furos_finalizados_${d}.xlsx`, await this.xlsx(holes));
+    zip.file(`Furos_finalizados_${d}.kml`, Geo.toKML(holes));
+    for (const [i, h] of holes.entries()) {
+      const safe = h.name.replace(/[^\w.-]+/g, '_');
+      if (withPdf) { onStatus(`Relatório ${i + 1}/${holes.length}…`); zip.file(`Relatorios/Relatorio_${safe}.pdf`, await this.reportPDF(h, true)); }
+      const ph = (await DB.photosOf(h.id)).sort((a, b) => a.meter - b.meter);
+      ph.forEach((p, k) => zip.file(`Fotos/${safe}/${p.meter < 0 ? 'tela-gps' : `${p.meter}-${p.meter + 1}m`}_${k + 1}.jpg`, p.blob));
+    }
+    onStatus('Compactando…');
+    return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  },
   rgb(hex) { const v = parseInt((hex || '#888888').slice(1), 16); return [v >> 16, (v >> 8) & 255, v & 255]; }
 };

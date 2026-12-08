@@ -22,8 +22,20 @@ Extraia os dados do ponto/waypoint mostrado. Converta para graus decimais WGS84 
 Se a coordenada estiver em UTM, informe também zona, hemisfério, E e N.
 Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null,"lon":número ou null,"utm":{"zona":número,"hemisferio":"S|N","e":número,"n":número} ou null,"altitude":número em metros ou null,"data":"texto da data/hora ou null","precisao":"texto ou null","observacao":"qualquer outro dado útil ou null"}`,
 
-  async key() { return (await DB.get('apiKey')) || ''; },
-  async model() { return (await DB.get('aiModel')) || 'claude-sonnet-5-5'; },
+  async prov() { return (await DB.get('aiProv')) || 'openai'; },
+  async key() { return (await this.prov()) === 'openai' ? ((await DB.get('openaiKey')) || '') : ((await DB.get('apiKey')) || ''); },
+  async model() { return (await this.prov()) === 'openai' ? ((await DB.get('openaiModel')) || 'gpt-4o-mini') : ((await DB.get('aiModel')) || 'claude-sonnet-5-5'); },
+  // ChatGPT (API da OpenAI)
+  async askOpenAI(b64, prompt, key, model) {
+    const r = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, max_completion_tokens: 700, messages: [{ role: 'user', content: [
+        { type: 'text', text: prompt }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + b64 } }] }] })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || ('Erro ' + r.status));
+    return j.choices[0].message.content || '';
+  },
   online() { return navigator.onLine; },
 
   async toBase64(blob, max = 1280) {
@@ -42,6 +54,10 @@ Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null
     const key = await this.key();
     if (!key) throw new Error('Configure a chave da IA em Ajustes');
     if (!this.online()) throw new Error('Sem internet');
+    if ((await this.prov()) === 'openai') {
+      const txt = await this.askOpenAI(await this.toBase64(blob), prompt, key, await this.model());
+      const m = txt.match(/\{[\s\S]*\}/); if (!m) throw new Error('Resposta da IA sem dados'); return JSON.parse(m[0]);
+    }
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },

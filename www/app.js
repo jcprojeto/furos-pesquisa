@@ -29,6 +29,7 @@ const App = window.App = {
     $('#nav-autohide').onchange = e => { DB.set('navAutoHide', e.target.checked); this.setPinned(!e.target.checked); };
     document.querySelectorAll('#side-tabs button').forEach(b => b.onclick = () => { this.tab = b.dataset.tab; this.renderSide(); });
     this.cfg.avg = (await DB.get('gpsAvg')) || 15; this.cfg.maxAcc = (await DB.get('gpsMaxAcc')) || 30;
+    if (window.Capacitor && Capacitor.getPlatform && Capacitor.getPlatform() === 'android') document.body.classList.add('android');
     this.filt = Object.assign(this.filt, (await DB.get('filters')) || {});
     this.initMap();
     await this.reload(); await this.drawTracks(); await this.drawPdfMaps();
@@ -36,7 +37,9 @@ const App = window.App = {
     this.bindUI();
     setTimeout(() => AI.warmup && AI.warmup(), 4000);
     setTimeout(() => this.autoOffline(), 6000);
-    this.updateNet(); addEventListener('online', () => { this.updateNet(); this.autoOffline(); }); addEventListener('offline', () => this.updateNet());
+    this.initOpenWith();
+    this.updateNet(); addEventListener('online', () => { this.updateNet(); this.autoOffline(); this.autoUpload(); });
+    setTimeout(() => this.autoUpload(), 15000); addEventListener('offline', () => this.updateNet());
   },
   updateNet() {
     const on = navigator.onLine, n = $('#net'); n.textContent = on ? 'online' : 'offline'; n.className = 'net ' + (on ? 'on' : 'off');
@@ -653,6 +656,42 @@ const App = window.App = {
   },
 
   // ---------- IMPORTAR ----------
+  // ---------- ABRIR COM BBX (arquivo tocado no WhatsApp / gerenciador) ----------
+  initOpenWith() {
+    const Cap = window.Capacitor, P = Cap && Cap.Plugins;
+    if (!P || !P.App || !Cap.isNativePlatform || !Cap.isNativePlatform()) return;
+    P.App.getLaunchUrl().then(r => r && r.url && this.openUri(r.url)).catch(() => {});
+    P.App.addListener('appUrlOpen', e => e && e.url && this.openUri(e.url));
+  },
+  async openUri(url) {
+    if (!/^(content|file):/i.test(url) || this._lastUri === url) return;
+    this._lastUri = url;
+    busy('Abrindo arquivo recebido…');
+    try {
+      let bytes;
+      try { const r = await fetch(Capacitor.convertFileSrc(url)); if (!r.ok) throw 0; bytes = new Uint8Array(await r.arrayBuffer()); }
+      catch { const r = await Capacitor.Plugins.Filesystem.readFile({ path: url }); bytes = Uint8Array.from(atob(r.data), c => c.charCodeAt(0)); }
+      const ext = await this.sniff(bytes), raw = decodeURIComponent(url.split('/').pop().split('?')[0]);
+      const name = /\.\w{2,5}$/.test(raw) ? raw : `recebido.${ext}`;
+      const file = new File([bytes], name.toLowerCase().endsWith('.' + ext) ? name : `${name}.${ext}`);
+      busy(false); this.show('map');
+      if (ext === 'pdf') return this.importPdf(file);
+      return this.importFile(file);
+    } catch (e) { busy(false); alert('Não consegui abrir o arquivo recebido: ' + (e.message || e)); }
+  },
+  // descobre o formato pelo conteúdo (o WhatsApp não envia o nome do arquivo)
+  async sniff(b) {
+    const txt = n => new TextDecoder('latin1').decode(b.subarray(0, n));
+    if (b[0] === 0x50 && b[1] === 0x4B) { try { const z = await JSZip.loadAsync(b); if (z.file('furos.json')) return 'furos'; } catch { } return 'kmz'; }
+    if (txt(4) === '%PDF') return 'pdf';
+    if (txt(12).slice(2) === 'TrackMaker') return 'gtm';
+    if (txt(12).slice(8) === '.FIT') return 'fit';
+    const head = new TextDecoder().decode(b.subarray(0, 4000)).toLowerCase();
+    if (head.includes('<gpx')) return 'gpx';
+    if (head.includes('<kml')) return 'kml';
+    return 'txt';
+  },
+
   // ---------- COMPARTILHAR ENTRE CELULARES ----------
   async shareHoles(holes, label) {
     if (!holes.length) return toast('Nenhum furo para enviar');
@@ -778,6 +817,9 @@ const App = window.App = {
 
   // ---------- AJUSTES ----------
   async renderSettings() {
+    $('#set-prov').value = await AI.prov(); $('#prov-openai').hidden = $('#set-prov').value !== 'openai'; $('#prov-claude').hidden = $('#set-prov').value !== 'claude';
+    $('#set-okey').value = (await DB.get('openaiKey')) || ''; $('#set-omodel').value = (await DB.get('openaiModel')) || 'gpt-4o-mini';
+    $('#set-dev').value = (await DB.get('devName')) || ''; $('#set-url').value = (await DB.get('supUrl')) || ''; $('#set-autoup').checked = !!(await DB.get('autoUp'));
     $('#set-key').value = (await DB.get('apiKey')) || ''; $('#set-model').value = (await DB.get('aiModel')) || 'claude-sonnet-5-5';
     $('#set-auto').checked = (await DB.get('aiAuto')) !== false; $('#set-avg').value = this.cfg.avg; $('#set-maxacc').value = this.cfg.maxAcc;
     $('#set-autooff').checked = (await DB.get('autoOffline')) !== false; $('#set-offkm').value = (await DB.get('offlineKm')) || 2;
@@ -801,6 +843,7 @@ const App = window.App = {
       this.layers[this.layerOrder[this.layerIdx]].addTo(this.map); toast({ sat: 'Satélite', topo: 'Topográfico', osm: 'Ruas' }[this.layerOrder[this.layerIdx]], 1200);
     };
     $('#btn-offline').onclick = () => this.downloadArea();
+    $('#btn-filter').onclick = () => { $('#filter-pop').hidden = !$('#filter-pop').hidden; };
     $('#btn-contour').onclick = e => { this.showContours = !this.showContours; e.currentTarget.classList.toggle('on', this.showContours); this.drawContours(); };
     this.map.on('moveend', () => { if (this.showContours) { clearTimeout(this._cT); this._cT = setTimeout(() => this.drawContours(), 400); } });
     this.map.on('click', () => this.hideInfo());
@@ -819,10 +862,26 @@ const App = window.App = {
     $('#btn-export-gpx').onclick = () => Export.text('furos.gpx', Geo.toGPX(this.holes), 'application/gpx+xml');
     $('#btn-send-all').onclick = () => { const q = $('#list-search').value.toLowerCase(); this.shareHoles(this.holes.filter(h => h.name.toLowerCase().includes(q)), q ? 'Furos_' + q : 'Furos'); };
     $('#btn-send-txt').onclick = () => { const q = $('#list-search').value.toLowerCase(); Export.shareText(Export.summaryText(this.holes.filter(h => h.name.toLowerCase().includes(q)))); };
+    $('#btn-export-fin').onclick = async () => {
+      const fin = this.holes.filter(h => h.status === 'Concluído');
+      if (!fin.length) return alert('Nenhum furo com status "Concluído". Marque o status na aba Dados de cada furo finalizado.');
+      const pdf = confirm(`${fin.length} furo(s) finalizado(s).\n\nIncluir os relatórios PDF de cada furo no ZIP?\nOK = sim (mais demorado) · Cancelar = só planilha, fotos e KML`);
+      busy('Preparando ZIP…');
+      try { const blob = await Export.finishedZip(fin, pdf, t => busy('Gerando ZIP: ' + t)); busy(false); await Export.share(`BBX_furos_finalizados_${new Date().toISOString().slice(0, 10)}.zip`, blob); }
+      catch (e) { busy(false); alert('Erro: ' + e.message); }
+    };
     $('#btn-export-xlsx').onclick = () => this.excel(this.holes, 'Furos_de_Pesquisa');
     $('#btn-export-csv').onclick = () => Export.text('furos.csv', Export.csvAll(this.holes), 'text/csv');
     $('#btn-backup').onclick = () => this.backup();
     $('#set-key').onchange = e => DB.set('apiKey', e.target.value.trim());
+    $('#set-prov').onchange = e => { DB.set('aiProv', e.target.value); $('#prov-openai').hidden = e.target.value !== 'openai'; $('#prov-claude').hidden = e.target.value !== 'claude'; };
+    $('#set-okey').onchange = e => DB.set('openaiKey', e.target.value.trim());
+    $('#set-omodel').onchange = e => DB.set('openaiModel', e.target.value.trim() || 'gpt-4o-mini');
+    $('#set-dev').onchange = e => DB.set('devName', e.target.value.trim());
+    $('#set-url').onchange = e => DB.set('supUrl', e.target.value.trim());
+    $('#set-autoup').onchange = e => { DB.set('autoUp', e.target.checked); if (e.target.checked) this.autoUpload(); };
+    $('#btn-upload').onclick = () => this.uploadBackup(false);
+    $('#btn-copy-gas').onclick = async () => { try { await navigator.clipboard.writeText($('#gas-code').value); toast('Código copiado'); } catch { $('#gas-code').select(); toast('Selecione e copie'); } };
     $('#set-model').onchange = e => DB.set('aiModel', e.target.value);
     $('#set-auto').onchange = e => DB.set('aiAuto', e.target.checked);
     $('#set-avg').onchange = e => { this.cfg.avg = Math.max(3, +e.target.value || 15); DB.set('gpsAvg', this.cfg.avg); };
@@ -834,22 +893,56 @@ const App = window.App = {
       $('#ai-test').textContent = 'testando…';
       try {
         const key = await AI.key(); if (!key) throw new Error('sem chave');
-        const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },
-          body: JSON.stringify({ model: await AI.model(), max_tokens: 10, messages: [{ role: 'user', content: 'Responda OK' }] }) });
-        const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : r.status);
+        if ((await AI.prov()) === 'openai') {
+          const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: await AI.model(), max_completion_tokens: 20, messages: [{ role: 'user', content: 'Responda OK' }] }) });
+          const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : r.status);
+        } else {
+          const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },
+            body: JSON.stringify({ model: await AI.model(), max_tokens: 10, messages: [{ role: 'user', content: 'Responda OK' }] }) });
+          const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : r.status);
+        }
         $('#ai-test').textContent = '✅ IA funcionando';
       } catch (e) { $('#ai-test').textContent = '❌ ' + e.message; }
     };
   },
+  async backupBlob() {
+    const blob = await Export.packHoles(this.holes, true);
+    return blob;
+  },
+  async backupName() { const dev = ((await DB.get('devName')) || '').replace(/[^\w-]+/g, '_'); return `BBX_backup_${dev ? dev + '_' : ''}${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.furos`; },
   async backup() {
     busy('Preparando backup…');
-    const photos = await DB.allPhotos();
-    const ph = await Promise.all(photos.map(async p => ({ ...p, blob: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(p.blob); }) })));
-    const data = JSON.stringify({ v: 2, holes: this.holes, photos: ph, tracks: await DB.allTracks(), defaultTeam: await DB.get('defaultTeam') });
-    busy(false); await Export.share(`furos_backup_${new Date().toISOString().slice(0, 10)}.json`, new Blob([data], { type: 'application/json' }));
+    try { const b = await this.backupBlob(); busy(false); await Export.share(await this.backupName(), b); } catch (e) { busy(false); alert('Erro: ' + e.message); }
+  },
+  // envia o backup para o link do supervisor (Google Apps Script → Google Drive)
+  async uploadBackup(silent) {
+    const url = (await DB.get('supUrl')) || '';
+    if (!url) { if (!silent) alert('Informe o link do supervisor em Ajustes'); return false; }
+    if (!navigator.onLine) { if (!silent) toast('Sem internet'); return false; }
+    const st = $('#up-status'); st.textContent = 'enviando…';
+    try {
+      const blob = await this.backupBlob();
+      const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(',')[1]); fr.readAsDataURL(blob); });
+      const body = JSON.stringify({ filename: await this.backupName(), mimeType: 'application/zip', data });
+      const Cap = window.Capacitor, H = Cap && Cap.Plugins && Cap.Plugins.CapacitorHttp;
+      if (H && Cap.isNativePlatform()) {
+        const r = await H.post({ url, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, data: body });
+        if (r.status >= 400) throw new Error('HTTP ' + r.status);
+      } else await fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body });
+      await DB.set('lastUpload', new Date().toISOString().slice(0, 10));
+      st.textContent = '✅ enviado ' + new Date().toLocaleString('pt-BR'); if (!silent) toast('Backup enviado ao supervisor');
+      return true;
+    } catch (e) { st.textContent = '❌ ' + e.message; if (!silent) alert('Falha ao enviar: ' + e.message); return false; }
+  },
+  async autoUpload() {
+    if (!(await DB.get('autoUp')) || !navigator.onLine) return;
+    if ((await DB.get('lastUpload')) === new Date().toISOString().slice(0, 10)) return;
+    this.uploadBackup(true);
   },
   async restore(f) {
     busy('Restaurando…');
+    if (/\.(furos|zip)$/i.test(f.name)) { busy(false); return this.importPackage(f); }
     try {
       const d = JSON.parse(await f.text());
       for (const h of d.holes || []) await DB.putHole(h);

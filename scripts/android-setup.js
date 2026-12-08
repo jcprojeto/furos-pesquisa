@@ -13,5 +13,16 @@ const man = path.join(res, '..', 'AndroidManifest.xml');
 let m = fs.readFileSync(man, 'utf8');
 for (const p of ['ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'CAMERA'])
   if (!m.includes(`android.permission.${p}"`)) m = m.replace('<application', `<uses-permission android:name="android.permission.${p}" />\n    <application`);
+// "Abrir com BBX": recebe arquivos do WhatsApp / gerenciador de arquivos (GTM, KMZ, KML, GPX, FIT, PDF, .furos)
+if (!m.includes('bbx-open-file')) m = m.replace('</activity>', `    <!-- bbx-open-file -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>`);
 fs.writeFileSync(man, m);
 console.log('[jc] ícone, nome e permissões aplicados');

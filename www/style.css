@@ -139,3 +139,43 @@ body.pinned .nav-shade{display:none!important}
 .brand .logo{background:#fff}
 
 #view-3d.active ~ #info-card, body .info-card.in3d{top:170px}
+
+/* ===== v7: topo mais baixo (barra de status do Android), menu do mapa compacto ===== */
+:root{--sb:0px;--hb:calc(56px + var(--sb))}
+body.android{--sb:28px;--hb:84px}
+#topbar{height:var(--hb)!important;padding-top:var(--sb)!important;box-sizing:border-box}
+main{top:var(--hb)!important}
+.side,.sidenav{top:var(--hb)!important}
+.nav-shade{inset:var(--hb) 0 0 0!important}
+.info-card{top:calc(var(--hb) + 10px)}
+.info-card.in3d{top:calc(var(--hb) + 120px)!important}
+.brand{font-size:18px}.brand .bname{font-size:20px}.brand .vt{font-size:17px}
+.brand .logo{width:38px;height:38px}
+.menu-btn{font-size:28px}
+.sidenav button{font-size:18px;padding:13px 12px}
+.map-tools{gap:4px;right:6px;top:8px}
+.map-tools button,.map-tools .tool{width:60px;min-width:0;padding:5px 2px;display:flex;flex-direction:column;align-items:center;gap:1px;font-size:10.5px;line-height:1.1;border-radius:10px}
+.map-tools b{font-size:18px;font-weight:400}
+.map-tools span{white-space:nowrap}
+.filter-pop{position:absolute;right:72px;top:8px;z-index:600;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:4px}
+.filter-pop .flt{background:#0003;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px;text-align:left;font-size:14px}
+.filter-pop .flt:not(.on){opacity:.45;text-decoration:line-through}
+
+.orbit-pad{position:absolute;right:10px;bottom:14px;display:grid;grid-template-columns:repeat(3,48px);grid-template-rows:repeat(3,48px) auto;gap:4px;background:#0009;padding:8px;border-radius:16px;z-index:5}
+.orbit-pad button{background:var(--panel);color:#fff;border:1px solid var(--line);border-radius:12px;font-size:22px;touch-action:none;user-select:none}
+.orbit-pad button:active{background:var(--acc);color:#111}
+.orbit-pad [data-o=up]{grid-column:2}.orbit-pad [data-o=down]{grid-column:2}
+.orbit-pad .zrow{grid-column:1/4;display:flex;gap:4px}.orbit-pad .zrow button{flex:1;height:44px}
+.shot3d{position:absolute;right:10px;bottom:250px;z-index:5;font-size:13px}
+
+/* v7b: botões do mapa menores, cruz de órbita, opções do 3D recolhíveis */
+.map-tools button,.map-tools .tool{width:50px;padding:3px 1px;font-size:9.5px;border-radius:9px}
+.map-tools b{font-size:16px}
+.map-tools{gap:3px}
+.orbit-pad{grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px) auto}
+.orbit-pad [data-o=up]{grid-column:2;grid-row:1}.orbit-pad [data-o=left]{grid-column:1;grid-row:2}
+.orbit-pad [data-o=home]{grid-column:2;grid-row:2}.orbit-pad [data-o=right]{grid-column:3;grid-row:2}
+.orbit-pad [data-o=down]{grid-column:2;grid-row:3}.orbit-pad .zrow{grid-row:4}
+.three-tools.min > *:not(#btn-3d-opts){display:none}
+#btn-3d-opts{padding:6px 10px}
+.shot3d{bottom:255px}

@@ -33,7 +33,7 @@ const V = window.Viewer3D = {
   init() {
     if (this.inited) return; this.inited = true;
     const wrap = $('#three-wrap');
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     wrap.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0xd9dde0);
@@ -41,17 +41,25 @@ const V = window.Viewer3D = {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = false;
     this.controls.addEventListener('change', () => this.render());
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x555544, 1.1));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(1, 2, 1); this.scene.add(sun);
+    this.scene.add(new THREE.HemisphereLight(0xdfe9f5, 0x4a3b2a, 0.9));
+    const sun = new THREE.DirectionalLight(0xfff4e0, 1.6); sun.position.set(-1, 1.1, -0.6); this.scene.add(sun); // sol baixo a noroeste realça o relevo
     this.group = new THREE.Group(); this.scene.add(this.group);
     this.holeGroup = new THREE.Group(); this.scene.add(this.holeGroup);
 
     // controle de transparência do terreno
     const tools = $('.three-tools');
-    tools.insertAdjacentHTML('beforeend', `<label><input id="chk-3d-cont" type="checkbox" checked> Curvas de nível</label><label>Transparência <input id="in-3d-op" type="range" min="0.1" max="1" step="0.05" value="0.65" style="width:90px"></label>`);
+    tools.insertAdjacentHTML('beforeend', `<label>Transparência <input id="in-3d-op" type="range" min="0.1" max="1" step="0.05" value="0.65" style="width:90px"></label>`);
     $('#in-3d-op').oninput = e => this.setOpacity(+e.target.value);
     $('#btn-3d-load').onclick = () => this.build();
     $('#btn-3d-zoom').onclick = () => this.zoomHole();
+    $('#btn-3d-opts').onclick = () => { $('#tools3d').classList.toggle('min'); setTimeout(() => this.resize(), 50); };
+    $('#btn-3d-shot').onclick = () => this.snapshot();
+    document.querySelectorAll('#orbit-pad button').forEach(b => {
+      let t = null; const act = () => this.orbit(b.dataset.o);
+      const stop = () => { clearInterval(t); t = null; };
+      b.addEventListener('pointerdown', e => { e.preventDefault(); act(); if (b.dataset.o !== 'home') { stop(); t = setInterval(act, 60); } });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stop));
+    });
     $('#btn-3d-all').onclick = () => this.overview();
     $('#in-3d-op').value = 1;
 
@@ -115,7 +123,7 @@ const V = window.Viewer3D = {
     this.sampler = sampler;
 
     // malha do terreno
-    const N = 160;
+    const N = 200;
     const geo = new THREE.PlaneGeometry(2 * R, 2 * R, N, N); geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position; let min = Infinity, max = -Infinity; const hs = [];
     for (let i = 0; i < pos.count; i++) {
@@ -137,26 +145,26 @@ const V = window.Viewer3D = {
     const op = +$('#in-3d-op').value;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: op < 1, opacity: op, depthWrite: op >= 1 });
 
-    const cv = document.createElement('canvas'); cv.width = cv.height = 2048; const cx = cv.getContext('2d');
+    const TS = Math.min(4096, this.renderer.capabilities.maxTextureSize || 2048); const cv = document.createElement('canvas'); cv.width = cv.height = TS; const cx = cv.getContext('2d');
     let painted = false;
     if ($('#chk-3d-sat').checked) {
       try {
         this.status('Baixando imagem de satélite…');
-        const zs = Math.max(12, Math.min(18, Math.floor(Math.log2(40075016 * Math.cos(lat0 * Math.PI / 180) / (R * 0.25)))));
+        const zs = Math.max(12, Math.min(18, Math.floor(Math.log2(40075016 * Math.cos(lat0 * Math.PI / 180) / (R * 0.25))) + 1));
         const s = await mosaic(SAT_URL, zs, bbox);
         const sx = (lon2x(bbox.w, zs) - s.x0) * 256, sy = (lat2y(bbox.n, zs) - s.y0) * 256;
         const sw = (lon2x(bbox.e, zs) - s.x0) * 256 - sx, sh = (lat2y(bbox.s, zs) - s.y0) * 256 - sy;
-        cx.drawImage(s.c, sx, sy, sw, sh, 0, 0, 2048, 2048); painted = true;
+        cx.drawImage(s.c, sx, sy, sw, sh, 0, 0, TS, TS); painted = true;
       } catch (e) { console.warn(e); }
     }
-    const G = { g: Float32Array.from(hs), cols: N + 1, rows: N + 1, min, max }, cell = 2048 / N;
+    const G = { g: Float32Array.from(hs), cols: N + 1, rows: N + 1, min, max }, cell = TS / N;
     if (!painted) { // cores por altitude (hipsometria)
       for (let r = 0; r <= N; r++) for (let k = 0; k <= N; k++) {
         const t = (hs[r * (N + 1) + k] - min) / Math.max(1, max - min);
         cx.fillStyle = `hsl(${(0.33 - 0.3 * t) * 360},45%,${(0.35 + 0.3 * t) * 100}%)`; cx.fillRect(k * cell - cell / 2, r * cell - cell / 2, cell + 1, cell + 1);
       }
     }
-    if ($('#chk-3d-cont').checked && max - min >= 1) {
+    if (false) { // curvas de nível desligadas no 3D (visual realista)
       const step = Contour.interval(min, max);
       for (const ln of Contour.lines(G, step)) {
         cx.strokeStyle = ln.index ? 'rgba(255,215,120,.95)' : 'rgba(255,240,200,.7)'; cx.lineWidth = ln.index ? 4 : 2;
@@ -166,7 +174,7 @@ const V = window.Viewer3D = {
       }
       this.contourStep = step;
     } else this.contourStep = null;
-    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     mat.map = tex; mat.vertexColors = false; mat.needsUpdate = true;
 
     this.group.clear();
@@ -196,11 +204,36 @@ const V = window.Viewer3D = {
     this.drawHoles();
     this.top = (max - min) * exag; this.focus = focus.length === 1 ? focus[0] : null;
     this.overview(true);
+    if (innerWidth < 700) $('#tools3d').classList.add('min');  // no celular recolhe as opções e mostra o terreno inteiro
     this.built = true;
     this.controls.update(); this.render();
     this.status(`Área ${Math.round(2 * R)} × ${Math.round(2 * R)} m · cotas ${min.toFixed(0)}–${max.toFixed(0)} m${this.contourStep ? ' · curvas a cada ' + this.contourStep + ' m' : ''}`);
   },
 
+  // botões de órbita: girar, inclinar, aproximar
+  orbit(cmd) {
+    if (!this.ctx) return;
+    if (cmd === 'home') return this.overview();
+    const off = this.camera.position.clone().sub(this.controls.target), sp = new THREE.Spherical().setFromVector3(off);
+    if (cmd === 'left') sp.theta += 0.05; if (cmd === 'right') sp.theta -= 0.05;
+    if (cmd === 'up') sp.phi = Math.max(0.08, sp.phi - 0.04); if (cmd === 'down') sp.phi = Math.min(Math.PI / 2 - 0.02, sp.phi + 0.04);
+    if (cmd === 'in') sp.radius = Math.max(5, sp.radius * 0.93); if (cmd === 'out') sp.radius = Math.min(this.ctx.R * 8, sp.radius * 1.07);
+    this.camera.position.copy(this.controls.target).add(new THREE.Vector3().setFromSpherical(sp));
+    this.camera.lookAt(this.controls.target); this.controls.update(); this.render();
+  },
+  // salva/compartilha a imagem do 3D com legenda
+  async snapshot() {
+    if (!this.built) return;
+    this.renderer.render(this.scene, this.camera);
+    const src = this.renderer.domElement, c = document.createElement('canvas'); c.width = src.width; c.height = src.height + 70;
+    const x = c.getContext('2d'); x.fillStyle = '#1f2a31'; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0);
+    try { const lg = await createImageBitmap(await (await fetch('img/logo.png')).blob()); x.drawImage(lg, 10, src.height + 8, 54, 54); } catch { }
+    const sel = $('#sel-3d-hole'), nm = sel.value ? sel.options[sel.selectedIndex].text : 'Todos os furos';
+    x.fillStyle = '#5bb57a'; x.font = 'bold 24px sans-serif'; x.fillText('BBX · ' + nm, 74, src.height + 32);
+    x.fillStyle = '#ddd'; x.font = '16px sans-serif'; x.fillText(`${$('#status-3d').textContent} · ${new Date().toLocaleString('pt-BR')}`, 74, src.height + 56);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    await Export.share(`BBX_3D_${nm.replace(/[^\w-]+/g, '_')}.jpg`, blob);
+  },
   // visão geral em perspectiva (bloco de terreno inteiro, como maquete)
   overview(silent) {
     if (!this.ctx) return;

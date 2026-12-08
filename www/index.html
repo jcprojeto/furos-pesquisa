@@ -29,19 +29,22 @@
   <section id="view-map" class="view active">
     <div id="map"></div>
     <div class="map-tools">
-      <button id="btn-gps" title="Centralizar na minha posição">⌖ Onde estou</button>
-      <button id="btn-add-tap" title="Toque no mapa para criar um novo furo">📍 Novo furo</button>
-      <button id="btn-add-gps" title="Cadastrar furo no local atual (GPS)">🎯 Local atual</button>
-      <label class="tool hl" title="Tirar foto da tela do GPS e cadastrar o furo">📷 Foto tela GPS<input id="file-gpsphoto-cam" type="file" accept="image/*" capture="environment" hidden></label>
-      <label class="tool" title="Escolher foto da tela do GPS na galeria">🖼 Tela GPS (galeria)<input id="file-gpsphoto" type="file" accept="image/*" hidden></label>
-      <label class="tool hl" title="Abrir GTM, KML, KMZ, GPX, FIT">📂 Abrir<input id="file-import-map" type="file" accept="*/*" hidden></label>
-      <label class="tool hl" title="Abrir mapa em PDF georreferenciado (GeoPDF)">🗺 Mapa PDF<input id="file-geopdf" type="file" accept="application/pdf,*/*" hidden></label>
-      <button id="btn-layer" title="Trocar mapa base">🛰</button>
-      <button id="btn-contour" title="Curvas de nível">〰 Curvas</button>
-      <button id="btn-f-plan" class="flt on" title="Mostrar/ocultar furos projetados (a executar)"><i style="color:#e53935">●</i> Projetados</button>
-      <button id="btn-f-exec" class="flt on" title="Mostrar/ocultar furos executados"><i style="color:#2e7d32">●</i> Executados</button>
-      <button id="btn-f-canc" class="flt on" title="Mostrar/ocultar furos cancelados"><i style="color:#9e9e9e">●</i> Cancelados</button>
-      <button id="btn-offline" title="Baixar mapa desta área para usar sem internet">⬇ Offline</button>
+      <button id="btn-gps" title="Onde estou"><b>⌖</b><span>Onde estou</span></button>
+      <button id="btn-add-tap" title="Toque no mapa para criar um novo furo"><b>📍</b><span>Novo furo</span></button>
+      <button id="btn-add-gps" title="Cadastrar furo no local atual (GPS)"><b>🎯</b><span>Local atual</span></button>
+      <label class="tool hl" title="Tirar foto da tela do GPS e cadastrar o furo"><b>📷</b><span>Foto GPS</span><input id="file-gpsphoto-cam" type="file" accept="image/*" capture="environment" hidden></label>
+      <label class="tool" title="Foto da tela do GPS (galeria)"><b>🖼</b><span>GPS galeria</span><input id="file-gpsphoto" type="file" accept="image/*" hidden></label>
+      <label class="tool hl" title="Abrir GTM, KML, KMZ, GPX, FIT, .furos"><b>📂</b><span>Abrir</span><input id="file-import-map" type="file" accept="*/*" hidden></label>
+      <label class="tool" title="Mapa em PDF georreferenciado"><b>🗺</b><span>Mapa PDF</span><input id="file-geopdf" type="file" accept="application/pdf,*/*" hidden></label>
+      <button id="btn-layer" title="Trocar mapa base"><b>🛰</b><span>Camada</span></button>
+      <button id="btn-contour" title="Curvas de nível"><b>〰</b><span>Curvas</span></button>
+      <button id="btn-filter" title="Mostrar/ocultar furos"><b>👁</b><span>Filtro</span></button>
+      <button id="btn-offline" title="Baixar mapa desta área"><b>⬇</b><span>Offline</span></button>
+    </div>
+    <div id="filter-pop" class="filter-pop" hidden>
+      <button id="btn-f-plan" class="flt on"><i style="color:#e53935">●</i> Projetados</button>
+      <button id="btn-f-exec" class="flt on"><i style="color:#2e7d32">●</i> Executados</button>
+      <button id="btn-f-canc" class="flt on"><i style="color:#9e9e9e">●</i> Cancelados</button>
     </div>
     <div id="move-bar" class="move-bar" hidden>Arraste o furo <b id="move-name"></b> para o novo local <button class="btn sm" id="move-ok">Salvar local</button> <button class="btn sm ghost" id="move-cancel">Cancelar</button></div>
     <div id="gps-info" class="gps-info">GPS: aguardando…</div>
@@ -57,6 +60,7 @@
       <button id="btn-send-all" class="btn">📤 Enviar furos (Bluetooth/WhatsApp)</button>
       <button id="btn-send-txt" class="btn ghost">💬 Resumo</button>
       <button id="btn-export-xlsx" class="btn">📊 Planilha Excel</button>
+      <button id="btn-export-fin" class="btn">🗜 Exportar finalizados (ZIP)</button>
       <button id="btn-export-csv" class="btn ghost">CSV</button>
     </div>
     <div id="hole-list"></div>
@@ -73,7 +77,8 @@
   <!-- 3D -->
   <section id="view-3d" class="view">
     <div id="three-wrap"></div>
-    <div class="three-tools">
+    <div class="three-tools" id="tools3d">
+      <button id="btn-3d-opts" class="btn ghost">⚙ Opções 3D</button>
       <select id="sel-3d-hole"></select>
       <label>Área (raio m) <input id="in-3d-radius" type="number" value="500" min="50" max="5000" step="50"></label>
       <label>Exagero do relevo <select id="in-3d-exag"><option value="auto" selected>Automático</option><option>1</option><option>1.5</option><option>2</option><option>3</option><option>5</option></select></label>
@@ -82,6 +87,13 @@
       <span id="status-3d"></span>
     </div>
     <div id="legend3d" class="legend3d"></div>
+    <div class="orbit-pad" id="orbit-pad">
+      <button data-o="up" title="Inclinar para cima">▲</button>
+      <button data-o="left" title="Girar à esquerda">⟲</button><button data-o="home" title="Visão geral">⌂</button><button data-o="right" title="Girar à direita">⟳</button>
+      <button data-o="down" title="Inclinar para baixo">▼</button>
+      <div class="zrow"><button data-o="in" title="Aproximar">＋</button><button data-o="out" title="Afastar">－</button></div>
+    </div>
+    <button id="btn-3d-shot" class="btn shot3d">📤 Salvar / compartilhar imagem</button>
   </section>
 
   <!-- AJUSTES -->
@@ -89,9 +101,18 @@
     <div class="settings">
       <h3>Inteligência artificial (precisa de internet)</h3>
       <p class="mut">Usada para ler a foto da tela do GPS e descrever o material das fotos. Sem internet, a tela do GPS é lida no próprio celular (OCR) e as descrições ficam pendentes até a conexão voltar.</p>
-      <label>Chave da API do Claude (console.anthropic.com) <input id="set-key" type="password" placeholder="sk-ant-..."></label>
-      <label>Modelo
-        <select id="set-model"><option value="claude-sonnet-5-5">Claude Sonnet 5.5 (mais preciso)</option><option value="claude-haiku-5-5">Claude Haiku 5.5 (mais barato)</option></select></label>
+      <label>Serviço de IA
+        <select id="set-prov"><option value="openai">ChatGPT (OpenAI)</option><option value="claude">Claude (Anthropic)</option></select></label>
+      <div id="prov-openai">
+        <label>Chave da API da OpenAI (platform.openai.com → API keys) <input id="set-okey" type="password" placeholder="sk-..."></label>
+        <label>Modelo do ChatGPT <input id="set-omodel" value="gpt-4o-mini"></label>
+        <p class="mut">A assinatura do chatgpt.com (Plus) não serve aqui: o app precisa de uma chave da API da OpenAI, que é paga por uso (centavos por foto).</p>
+      </div>
+      <div id="prov-claude" hidden>
+        <label>Chave da API do Claude (console.anthropic.com) <input id="set-key" type="password" placeholder="sk-ant-..."></label>
+        <label>Modelo
+          <select id="set-model"><option value="claude-sonnet-5-5">Claude Sonnet 5.5 (mais preciso)</option><option value="claude-haiku-5-5">Claude Haiku 5.5 (mais barato)</option></select></label>
+      </div>
       <label class="chk"><input id="set-auto" type="checkbox" checked> Descrever automaticamente cada foto de material</label>
       <button id="btn-test-ai" class="btn ghost">Testar conexão da IA</button> <span id="ai-test"></span>
 
@@ -110,8 +131,29 @@
       <div id="default-team"></div>
 
       <h3>Backup</h3>
-      <button id="btn-backup" class="btn">Salvar backup completo</button>
-      <label class="btn ghost">Restaurar backup<input id="file-restore" type="file" accept="*/*" hidden></label>
+      <p class="mut">Salva todos os furos, fotos, equipes e diários num arquivo .furos.</p>
+      <div class="row"><button id="btn-backup" class="btn">💾 Salvar no Google Drive / arquivos / WhatsApp</button></div>
+      <label>Nome deste aparelho / equipe (vai no nome do arquivo) <input id="set-dev" placeholder="Ex.: Equipe 1 - Carlos"></label>
+      <label>Link do supervisor (para envio automático do backup) <input id="set-url" type="url" placeholder="https://script.google.com/macros/s/.../exec"></label>
+      <label class="chk"><input id="set-autoup" type="checkbox"> Enviar backup para o link do supervisor 1 vez por dia, quando houver internet</label>
+      <div class="row"><button id="btn-upload" class="btn ghost">☁ Enviar backup agora para o link</button> <span id="up-status" class="mut"></span></div>
+      <details class="card"><summary>Supervisor: como criar o link (salva direto no Google Drive)</summary>
+        <ol class="mut"><li>Abra <b>script.google.com</b> com a conta Google do supervisor e crie um <b>Novo projeto</b>.</li>
+        <li>Apague o conteúdo e cole o código abaixo. Salve.</li>
+        <li>Clique em <b>Implantar → Nova implantação → Tipo: App da Web</b>. Executar como: <b>Eu</b>. Quem pode acessar: <b>Qualquer pessoa</b>. Implantar e autorizar.</li>
+        <li>Copie o <b>URL do app da Web</b> (termina em /exec) e cole no campo "Link do supervisor" de cada celular.</li>
+        <li>Os backups chegam na pasta <b>Backups BBX</b> do Google Drive do supervisor.</li></ol>
+        <textarea id="gas-code" rows="9" readonly style="font:12px monospace">function doPost(e) {
+  var d = JSON.parse(e.postData.contents);
+  var it = DriveApp.getFoldersByName('Backups BBX');
+  var pasta = it.hasNext() ? it.next() : DriveApp.createFolder('Backups BBX');
+  var arq = pasta.createFile(Utilities.newBlob(Utilities.base64Decode(d.data), d.mimeType, d.filename));
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, id: arq.getId() }))
+    .setMimeType(ContentService.MimeType.JSON);
+}</textarea>
+        <button id="btn-copy-gas" class="btn sm ghost">Copiar código</button>
+      </details>
+      <label class="btn ghost">Restaurar backup (.furos ou .json)<input id="file-restore" type="file" accept="*/*" hidden></label>
     </div>
   </section>
 </main>
