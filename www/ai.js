@@ -1,0 +1,110 @@
+// ===== IA: leitura da tela do GPS e descrição do material =====
+// Online: usa a API do Claude (chave configurada em Ajustes).
+// Offline: lê a tela do GPS com OCR no próprio celular; descrições de material ficam pendentes
+// e são feitas automaticamente quando a internet voltar.
+const AI = {
+  MATERIAL_PROMPT: `Você é um geólogo de campo. A foto mostra material coletado (amostra de 1 metro) de um furo de sondagem/pesquisa mineral no Brasil.
+Classifique e descreva de forma curta e técnica. Use, quando aplicável, esta classificação:
+- Solo orgânico / cobertura
+- Laterita / canga / crosta laterítica
+- Saprolito granítico/gnáissico (saibro): arenoso a silto-argiloso, friável, cores claras, amareladas ou avermelhadas, mantém cristais e foliação.
+- Saprolito de rochas máficas/ultramáficas (basalto, gabro, peridotito): mais argiloso, rico em óxidos de Fe e Mg, avermelhado, amarronzado ou esverdeado.
+- Saprolito de rochas metamórficas foliadas (xisto, filito): preserva xistosidade/clivagem, mole e desagregável.
+- Saprolito de rochas sedimentares (arenito, siltito, folhelho): mantém estratificação/fraturas.
+- Saprolito pouco intemperizado / fragmentário (saprock): transição para rocha sã, com fragmentos e minerais primários.
+- Saprolito argiloso ou arenoso (solo residual jovem): bem desagregado, quartzo + caulinita + óxidos de ferro.
+- Saprolito mineralizado ou laterítico: concentração supergênica (Fe, bauxita, Au, Ni).
+- Rocha sã / alterada
+Responda SOMENTE com JSON: {"material":"nome curto da classe","cor":"cor predominante","textura":"granulometria/textura","descricao":"2 a 3 frases técnicas","confianca":"alta|média|baixa"}`,
+
+  GPS_PROMPT: `A imagem é uma foto da tela de um aparelho GPS (Garmin ou similar), de um celular ou de um formulário com coordenadas.
+Extraia os dados do ponto/waypoint mostrado. Converta para graus decimais WGS84 (sul e oeste negativos).
+Se a coordenada estiver em UTM, informe também zona, hemisfério, E e N.
+Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null,"lon":número ou null,"utm":{"zona":número,"hemisferio":"S|N","e":número,"n":número} ou null,"altitude":número em metros ou null,"data":"texto da data/hora ou null","precisao":"texto ou null","observacao":"qualquer outro dado útil ou null"}`,
+
+  async key() { return (await DB.get('apiKey')) || ''; },
+  async model() { return (await DB.get('aiModel')) || 'claude-sonnet-5-5'; },
+  online() { return navigator.onLine; },
+
+  async toBase64(blob, max = 1280) {
+    const img = await createImageBitmap(blob);
+    const s = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+  },
+
+  async toBase64png(blob) {
+    const img = await createImageBitmap(blob); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    c.getContext('2d').drawImage(img, 0, 0); return c.toDataURL('image/png').split(',')[1];
+  },
+  async ask(blob, prompt) {
+    const key = await this.key();
+    if (!key) throw new Error('Configure a chave da IA em Ajustes');
+    if (!this.online()) throw new Error('Sem internet');
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: await this.model(), max_tokens: 700, messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await this.toBase64(blob) } },
+        { type: 'text', text: prompt }] }] })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || ('Erro ' + r.status));
+    const txt = j.content.map(c => c.text || '').join('');
+    const m = txt.match(/\{[\s\S]*\}/);
+    if (!m) throw new Error('Resposta da IA sem dados');
+    return JSON.parse(m[0]);
+  },
+
+  // ---- Material ----
+  async describeMaterial(photo) {
+    const r = await this.ask(photo.blob, this.MATERIAL_PROMPT);
+    photo.ai = r; photo.aiStatus = 'ok';
+    await DB.putPhoto(photo);
+    return r;
+  },
+  // Processa fotos que ficaram pendentes (tiradas sem internet)
+  async processPending(onDone) {
+    if (this._busy || !this.online() || !(await this.key()) || (await DB.get('aiAuto')) === false) return;
+    this._busy = true;
+    try {
+      const pend = (await DB.allPhotos()).filter(p => p.aiStatus === 'pending' && p.meter >= 0);
+      for (const p of pend) {
+        try { await this.describeMaterial(p); onDone && onDone(p); }
+        catch (e) { console.warn(e); if (!this.online()) break; }
+      }
+    } finally { this._busy = false; }
+  },
+
+  // ---- Foto da tela do GPS ----
+  async readGpsScreen(blob) {
+    if (this.online() && await this.key()) {
+      try {
+        const r = await this.ask(blob, this.GPS_PROMPT);
+        let { lat, lon } = r;
+        if ((lat == null || lon == null) && r.utm && r.utm.e) {
+          const g = Geo.utmToLatLon(+r.utm.e, +r.utm.n, +r.utm.zona, (r.utm.hemisferio || 'S').toUpperCase() === 'S');
+          lat = g.lat; lon = g.lon;
+        }
+        return { source: 'IA (online)', name: r.nome, lat, lon, alt: r.altitude, date: r.data, extra: [r.precisao, r.observacao].filter(Boolean).join(' · ') };
+      } catch (e) { console.warn('IA falhou, usando OCR', e); }
+    }
+    const text = await this.ocr(blob);
+    const p = Geo.parseCoordsText(text);
+    return { source: 'leitura offline (OCR)', name: p.name, lat: p.lat, lon: p.lon, alt: p.alt, date: p.date, extra: text.replace(/\s+/g, ' ').slice(0, 200) };
+  },
+  async ocr(blob) {
+    if (!this._worker) {
+      const base = new URL('lib/ocr/', location.href).href;
+      this._worker = await Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base.replace(/\/$/, ''), gzip: true, workerBlobURL: false });
+    }
+    // aumenta contraste para telas de GPS
+    const img = await createImageBitmap(blob);
+    const s = Math.min(2, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s;
+    const x = c.getContext('2d'); x.filter = 'grayscale(1) contrast(1.6)'; x.drawImage(img, 0, 0, c.width, c.height);
+    const { data } = await this._worker.recognize(c);
+    return data.text;
+  }
+};

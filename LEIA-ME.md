@@ -1,4 +1,4 @@
-# Furos de Pesquisa — App Android
+# JC PROJETO — Pesquisa Mineral (App Android)
 
 ## Como gerar o APK (sem instalar nada no computador)
 1. Crie uma conta gratuita em github.com e um repositório novo (pode ser privado).

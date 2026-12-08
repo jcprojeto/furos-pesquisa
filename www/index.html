@@ -3,54 +3,70 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Furos de Pesquisa</title>
+<title>JC PROJETO — Pesquisa Mineral</title>
+<link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="lib/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header id="topbar">
-  <div class="brand">⛏ Furos de Pesquisa</div>
-  <nav>
-    <button data-view="map" class="active">Mapa</button>
-    <button data-view="list">Furos</button>
-    <button data-view="photos">Fotos</button>
-    <button data-view="3d">3D</button>
-  </nav>
+  <button id="menu-btn" class="menu-btn" title="Menu">☰</button>
+  <div class="brand"><img src="img/logo.png" class="logo" alt=""><span class="bname">JC PROJETO</span><span class="vt">· <span id="view-title">Mapa</span></span> <span id="net" class="net"></span></div>
 </header>
+<nav id="sidenav" class="sidenav">
+  <div class="nav-head"><img src="img/logo.png" alt=""><div><b>JC PROJETO</b><small>Pesquisa Mineral<br>Furo de Trado</small></div></div>
+  <button data-view="map" class="active"><i>🗺</i>Mapa</button>
+  <button data-view="list"><i>📋</i>Furos</button>
+  <button data-view="photos"><i>🖼</i>Fotos</button>
+  <button data-view="3d"><i>⛰</i>3D</button>
+  <button data-view="settings"><i>⚙</i>Ajustes</button>
+  <div class="nav-foot"><label class="chk"><input type="checkbox" id="nav-autohide" checked> Ocultar automaticamente</label></div>
+</nav>
+<div id="nav-shade" class="nav-shade"></div>
 
 <main>
   <!-- MAPA -->
   <section id="view-map" class="view active">
     <div id="map"></div>
     <div class="map-tools">
-      <button id="btn-gps" title="Minha localização">📍</button>
-      <button id="btn-add-gps" title="Novo furo na posição GPS">＋GPS</button>
-      <button id="btn-add-coord" title="Novo furo por coordenada">＋XY</button>
-      <button id="btn-add-tap" title="Toque no mapa para criar">＋Toque</button>
-      <label class="maptool-imp" title="Importar GTM / KMZ / KML / GPX">📂 Importar<input id="file-import-map" type="file" accept="*/*" hidden></label>
+      <button id="btn-gps" title="Centralizar na minha posição">📍</button>
+      <button id="btn-add-gps" title="Salvar furo na posição GPS (média)">＋GPS</button>
+      <button id="btn-add-coord" title="Salvar furo digitando coordenada">＋XY</button>
+      <button id="btn-add-tap" title="Toque no mapa para salvar">＋Toque</button>
+      <label class="tool hl" title="Ler foto da tela do GPS">📷 Tela GPS<input id="file-gpsphoto" type="file" accept="image/*" hidden></label>
+      <label class="tool hl" title="Abrir GTM, KML, KMZ, GPX, FIT">📂 Abrir<input id="file-import-map" type="file" accept="*/*" hidden></label>
+      <label class="tool hl" title="Abrir mapa em PDF georreferenciado (GeoPDF)">🗺 Mapa PDF<input id="file-geopdf" type="file" accept="application/pdf,*/*" hidden></label>
       <button id="btn-layer" title="Trocar mapa base">🛰</button>
+      <button id="btn-contour" title="Curvas de nível">〰 Curvas</button>
+      <button id="btn-f-plan" class="flt on" title="Mostrar/ocultar furos projetados (a executar)"><i style="color:#e53935">●</i> Projetados</button>
+      <button id="btn-f-exec" class="flt on" title="Mostrar/ocultar furos executados"><i style="color:#2e7d32">●</i> Executados</button>
+      <button id="btn-f-canc" class="flt on" title="Mostrar/ocultar furos cancelados"><i style="color:#9e9e9e">●</i> Cancelados</button>
+      <button id="btn-offline" title="Baixar mapa desta área para usar sem internet">⬇ Offline</button>
     </div>
-    <div id="gps-info" class="gps-info">GPS: —</div>
+    <div id="move-bar" class="move-bar" hidden>Arraste o furo <b id="move-name"></b> para o novo local <button class="btn sm" id="move-ok">Salvar local</button> <button class="btn sm ghost" id="move-cancel">Cancelar</button></div>
+    <div id="gps-info" class="gps-info">GPS: aguardando…</div>
   </section>
 
   <!-- LISTA -->
   <section id="view-list" class="view">
     <div class="toolbar">
-      <input id="list-search" type="search" placeholder="Buscar furo...">
-      <label class="btn">Importar KML/KMZ/GPX/GTM<input id="file-import" type="file" accept="*/*" hidden></label>
-      <button id="btn-export-kml" class="btn">Exportar KML</button>
-      <button id="btn-export-gpx" class="btn">Exportar GPX</button>
-      <button id="btn-backup" class="btn">Backup</button>
-      <label class="btn">Restaurar<input id="file-restore" type="file" accept=".json" hidden></label>
+      <input id="list-search" type="search" placeholder="Buscar furo... (o envio usa a busca como filtro)">
+      <label class="btn">📂 Abrir GTM/KML/KMZ/GPX/FIT<input id="file-import" type="file" accept="*/*" hidden></label>
+      <button id="btn-export-kml" class="btn ghost">Exportar KML</button>
+      <button id="btn-export-gpx" class="btn ghost">Exportar GPX</button>
+      <button id="btn-send-all" class="btn">📤 Enviar furos (Bluetooth/WhatsApp)</button>
+      <button id="btn-send-txt" class="btn ghost">💬 Resumo</button>
+      <button id="btn-export-xlsx" class="btn">📊 Planilha Excel</button>
+      <button id="btn-export-csv" class="btn ghost">CSV</button>
     </div>
     <div id="hole-list"></div>
+    <div id="pdf-list"></div>
+    <div id="track-list"></div>
   </section>
 
   <!-- FOTOS -->
   <section id="view-photos" class="view">
-    <div class="toolbar">
-      <input id="photo-search" type="search" placeholder="Buscar fotos pelo nome do furo...">
-    </div>
+    <div class="toolbar"><input id="photo-search" type="search" placeholder="Buscar fotos pelo nome do furo..."></div>
     <div id="photo-grid"></div>
   </section>
 
@@ -59,59 +75,102 @@
     <div id="three-wrap"></div>
     <div class="three-tools">
       <select id="sel-3d-hole"></select>
-      <label>Raio da área (m) <input id="in-3d-radius" type="number" value="300" min="50" max="5000" step="50"></label>
-      <label>Exagero vertical <input id="in-3d-exag" type="number" value="1" min="1" max="10" step="0.5"></label>
+      <label>Raio (m) <input id="in-3d-radius" type="number" value="300" min="50" max="5000" step="50"></label>
+      <label>Exagero <input id="in-3d-exag" type="number" value="1" min="1" max="10" step="0.5"></label>
       <label><input id="chk-3d-sat" type="checkbox" checked> Satélite</label>
       <button id="btn-3d-load" class="btn">Gerar 3D</button>
       <span id="status-3d"></span>
     </div>
     <div id="legend3d" class="legend3d"></div>
   </section>
+
+  <!-- AJUSTES -->
+  <section id="view-settings" class="view">
+    <div class="settings">
+      <h3>Inteligência artificial (precisa de internet)</h3>
+      <p class="mut">Usada para ler a foto da tela do GPS e descrever o material das fotos. Sem internet, a tela do GPS é lida no próprio celular (OCR) e as descrições ficam pendentes até a conexão voltar.</p>
+      <label>Chave da API do Claude (console.anthropic.com) <input id="set-key" type="password" placeholder="sk-ant-..."></label>
+      <label>Modelo
+        <select id="set-model"><option value="claude-sonnet-5-5">Claude Sonnet 5.5 (mais preciso)</option><option value="claude-haiku-5-5">Claude Haiku 5.5 (mais barato)</option></select></label>
+      <label class="chk"><input id="set-auto" type="checkbox" checked> Descrever automaticamente cada foto de material</label>
+      <button id="btn-test-ai" class="btn ghost">Testar conexão da IA</button> <span id="ai-test"></span>
+
+      <h3>GPS</h3>
+      <label>Tempo de média ao salvar furo pelo GPS (segundos) <input id="set-avg" type="number" min="3" max="120" value="15"></label>
+      <label>Ignorar leituras com precisão pior que (m) <input id="set-maxacc" type="number" min="5" max="200" value="30"></label>
+
+      <h3>Mapas offline</h3>
+      <p class="mut">Mapas e relevo já vistos ficam guardados no celular. Use "⬇ Offline" no mapa para baixar uma área antes de ir a campo. <span id="tile-count"></span></p>
+      <button id="btn-clear-tiles" class="btn ghost">Apagar mapas guardados</button>
+
+      <h3>Equipe padrão</h3>
+      <p class="mut">Pode ser carregada em qualquer furo na aba Equipe.</p>
+      <div id="default-team"></div>
+
+      <h3>Backup</h3>
+      <button id="btn-backup" class="btn">Salvar backup completo</button>
+      <label class="btn ghost">Restaurar backup<input id="file-restore" type="file" accept="*/*" hidden></label>
+    </div>
+  </section>
 </main>
 
-<!-- PAINEL LATERAL DO FURO -->
+<!-- PAINEL DO FURO -->
 <aside id="side" class="side">
-  <div class="side-head">
-    <h2 id="side-title">Furo</h2>
-    <button id="side-close" class="x">✕</button>
+  <div class="side-head"><h2 id="side-title">Furo</h2><button id="side-close" class="x">✕</button></div>
+  <div class="tabs" id="side-tabs">
+    <button data-tab="dados" class="active">Dados</button>
+    <button data-tab="metros">Metros</button>
+    <button data-tab="equipe">Equipe</button>
+    <button data-tab="diario">Diário</button>
+    <button data-tab="relatorio">Relatório</button>
   </div>
   <div class="side-body" id="side-body"></div>
 </aside>
 
-<!-- DIALOGO COORDENADAS -->
+<!-- DIALOGO NOVO FURO / CONFIRMAR -->
 <dialog id="dlg-coord">
   <form method="dialog" id="form-coord">
-    <h3>Novo furo por coordenada</h3>
-    <label>Nome <input name="name" required></label>
+    <h3 id="dlg-title">Salvar furo</h3>
+    <p id="dlg-info" class="mut"></p>
+    <img id="dlg-img" class="dlg-img" hidden>
+    <label>Nome do furo <input name="name" required></label>
     <label>Sistema
-      <select name="sys" id="coord-sys">
-        <option value="geo">Lat/Long (graus decimais)</option>
-        <option value="utm">UTM (WGS84 / SIRGAS2000)</option>
-      </select>
-    </label>
-    <div id="coord-geo">
+      <select name="sys" id="coord-sys"><option value="geo">Lat/Long (graus decimais)</option><option value="utm">UTM (SIRGAS2000 / WGS84)</option></select></label>
+    <div id="coord-geo" class="grid2">
       <label>Latitude <input name="lat" type="number" step="any" placeholder="-19.912345"></label>
       <label>Longitude <input name="lon" type="number" step="any" placeholder="-43.912345"></label>
     </div>
-    <div id="coord-utm" hidden>
+    <div id="coord-utm" class="grid2" hidden>
       <label>Este (E) <input name="e" type="number" step="any"></label>
       <label>Norte (N) <input name="n" type="number" step="any"></label>
       <label>Fuso <input name="zone" type="number" value="23" min="1" max="60"></label>
       <label>Hemisfério <select name="hem"><option value="S">Sul</option><option value="N">Norte</option></select></label>
     </div>
-    <label>Cota (m, opcional) <input name="alt" type="number" step="any"></label>
-    <menu><button value="cancel" class="btn ghost">Cancelar</button><button value="ok" class="btn">Criar</button></menu>
+    <label>Cota (m) <input name="alt" type="number" step="any"></label>
+    <menu><button value="cancel" class="btn ghost">Cancelar</button><button value="ok" class="btn">Salvar furo</button></menu>
   </form>
 </dialog>
 
+<div id="info-card" class="info-card" hidden></div>
+<div id="busy" class="busy" hidden><div class="spin"></div><span id="busy-txt">Processando…</span></div>
 <div id="viewer" class="viewer" hidden><img id="viewer-img"><button class="x" id="viewer-close">✕</button></div>
 <div id="toast"></div>
 
 <script src="lib/leaflet.js"></script>
 <script src="lib/jszip.min.js"></script>
 <script src="lib/togeojson.umd.js"></script>
+<script src="lib/jspdf.umd.min.js"></script>
+<script src="lib/jspdf.plugin.autotable.min.js"></script>
+<script src="lib/ocr/tesseract.min.js"></script>
+<script src="lib/xlsx.full.min.js"></script>
+<script src="lib/pdf.min.js"></script>
+<script src="lib/pdf-lib.min.js"></script>
 <script src="db.js"></script>
+<script src="geopdf.js"></script>
 <script src="geo.js"></script>
+<script src="contour.js"></script>
+<script src="ai.js"></script>
+<script src="export.js"></script>
 <script src="app.js"></script>
 <script type="module" src="viewer3d.js"></script>
 </body>

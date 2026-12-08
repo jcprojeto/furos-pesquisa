@@ -33,9 +33,10 @@ const Geo = {
     return { E, N: Nn, zone, hem: lat < 0 ? 'S' : 'N' };
   },
 
-  // Importa arquivo -> lista de pontos {name, lat, lon, alt}
+  // Importa arquivo -> { points:[{name,lat,lon,alt}], tracks:[{name, coords:[[lat,lon],...]}] }
   async importFile(file) {
     const ext = file.name.split('.').pop().toLowerCase();
+    const P = pts => ({ points: pts, tracks: [] });
     if (ext === 'kmz') {
       const zip = await JSZip.loadAsync(file);
       const kmlName = Object.keys(zip.files).find(n => n.toLowerCase().endsWith('.kml'));
@@ -43,22 +44,122 @@ const Geo = {
       return this.fromXml(await zip.file(kmlName).async('string'), 'kml');
     }
     if (ext === 'kml' || ext === 'gpx') return this.fromXml(await file.text(), ext);
-    if (ext === 'gtm') return this.fromGTM(await file.arrayBuffer());
-    if (ext === 'txt' || ext === 'csv') return this.fromText(await file.text());
-    throw new Error('Formato não suportado: ' + ext);
+    if (ext === 'gtm') return P(this.fromGTM(await file.arrayBuffer()));
+    if (ext === 'fit') return this.fromFIT(await file.arrayBuffer());
+    if (ext === 'txt' || ext === 'csv') return P(this.fromText(await file.text()));
+    throw new Error('Formato não suportado: .' + ext + ' (use GTM, KML, KMZ, GPX, FIT, TXT ou CSV)');
   },
   fromXml(text, kind) {
     const dom = new DOMParser().parseFromString(text, 'text/xml');
     const gj = kind === 'kml' ? toGeoJSON.kml(dom) : toGeoJSON.gpx(dom);
-    const pts = [];
+    const points = [], tracks = [];
     gj.features.forEach((f, i) => {
       const g = f.geometry; if (!g) return;
       const nm = (f.properties && (f.properties.name || f.properties.Name)) || `Ponto ${i + 1}`;
-      if (g.type === 'Point') pts.push({ name: nm, lon: g.coordinates[0], lat: g.coordinates[1], alt: g.coordinates[2] });
-      else if (g.type === 'MultiPoint') g.coordinates.forEach((c, j) => pts.push({ name: `${nm}-${j + 1}`, lon: c[0], lat: c[1], alt: c[2] }));
+      const line = cs => tracks.push({ name: nm, coords: cs.map(c => [c[1], c[0]]) });
+      if (g.type === 'Point') points.push({ name: nm, lon: g.coordinates[0], lat: g.coordinates[1], alt: g.coordinates[2] });
+      else if (g.type === 'MultiPoint') g.coordinates.forEach((c, j) => points.push({ name: `${nm}-${j + 1}`, lon: c[0], lat: c[1], alt: c[2] }));
+      else if (g.type === 'LineString') line(g.coordinates);
+      else if (g.type === 'MultiLineString') g.coordinates.forEach(line);
+      else if (g.type === 'Polygon') line(g.coordinates[0]);
     });
-    return pts;
+    return { points, tracks };
   },
+  // FIT (Garmin): lê waypoints (location), pontos de curso e a trilha (record)
+  fromFIT(buf) {
+    const dv = new DataView(buf), u8 = new Uint8Array(buf);
+    const hs = u8[0];
+    if (new TextDecoder().decode(u8.subarray(8, 12)) !== '.FIT') throw new Error('Arquivo FIT inválido');
+    const end = Math.min(buf.byteLength, hs + dv.getUint32(4, true));
+    const defs = {}, points = [], trk = [];
+    const SC = 180 / 2 ** 31;
+    let o = hs;
+    const readVal = (bt, size, le) => {
+      const t = bt & 0x1F;
+      if (t === 7) { const s = new TextDecoder().decode(u8.subarray(o, o + size)); return s.split('\0')[0]; }
+      let v = null;
+      const sz = { 0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 4, 6: 4, 8: 4, 9: 8, 10: 1, 11: 2, 12: 4, 13: 1 }[t];
+      if (sz === size) {
+        switch (t) {
+          case 1: v = dv.getInt8(o); if (v === 0x7F) v = null; break;
+          case 0: case 2: case 10: case 13: v = dv.getUint8(o); if (v === 0xFF) v = null; break;
+          case 3: v = dv.getInt16(o, le); if (v === 0x7FFF) v = null; break;
+          case 4: case 11: v = dv.getUint16(o, le); if (v === 0xFFFF) v = null; break;
+          case 5: v = dv.getInt32(o, le); if (v === 0x7FFFFFFF) v = null; break;
+          case 6: case 12: v = dv.getUint32(o, le); if (v === 0xFFFFFFFF) v = null; break;
+          case 8: v = dv.getFloat32(o, le); break;
+          case 9: v = dv.getFloat64(o, le); break;
+        }
+      }
+      return v;
+    };
+    while (o < end) {
+      const h = u8[o++];
+      if (h & 0x80) { // timestamp comprimido -> mensagem de dados
+        var local = (h >> 5) & 3, isDef = false;
+      } else { var local = h & 0x0F, isDef = !!(h & 0x40); }
+      if (isDef) {
+        const dev = h & 0x20; o++; const le = u8[o++] === 0;
+        const gnum = dv.getUint16(o, le); o += 2;
+        const n = u8[o++], fields = [];
+        for (let i = 0; i < n; i++) { fields.push([u8[o], u8[o + 1], u8[o + 2]]); o += 3; }
+        let devSize = 0;
+        if (dev) { const nd = u8[o++]; for (let i = 0; i < nd; i++) { devSize += u8[o + 1]; o += 3; } }
+        defs[local] = { gnum, le, fields, devSize };
+      } else {
+        const d = defs[local]; if (!d) break;
+        const m = {};
+        for (const [num, size, bt] of d.fields) { m[num] = readVal(bt, size, d.le); o += size; }
+        o += d.devSize;
+        if (d.gnum === 29 && m[1] != null && m[2] != null) // location (waypoint)
+          points.push({ name: m[0] || `WP${points.length + 1}`, lat: m[1] * SC, lon: m[2] * SC, alt: m[4] != null ? m[4] / 5 - 500 : undefined });
+        else if (d.gnum === 32 && m[2] != null && m[3] != null) // course point
+          points.push({ name: m[6] || `CP${points.length + 1}`, lat: m[2] * SC, lon: m[3] * SC });
+        else if (d.gnum === 20 && m[0] != null && m[1] != null) trk.push([m[0] * SC, m[1] * SC]);
+      }
+    }
+    const tracks = trk.length > 1 ? [{ name: 'Trilha FIT', coords: trk }] : [];
+    if (!points.length && !tracks.length) throw new Error('Nenhum ponto ou trilha encontrado no FIT');
+    return { points, tracks };
+  },
+
+  // Extrai coordenadas de um texto (ex.: lido da foto da tela do GPS)
+  parseCoordsText(txt) {
+    const t = txt.replace(/[º˚]/g, '°').replace(/[’`´]/g, "'").replace(/[”“]/g, '"').replace(/,(?=\d)/g, '.');
+    const out = {};
+    // Grau/min/seg ou grau/min decimal com hemisfério: S 19°53.123' W 043°57.456'
+    const re = /([NSEWLO])\s*(\d{1,3})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*'?\s*(?:(\d{1,2}(?:\.\d+)?)\s*"?)?|(\d{1,3})\s*°\s*(\d{1,2}(?:\.\d+)?)\s*'\s*(?:(\d{1,2}(?:\.\d+)?)\s*")?\s*([NSEWLO])/gi;
+    let m; const vals = [];
+    while ((m = re.exec(t))) {
+      const hem = (m[1] || m[8]).toUpperCase(), d = +(m[2] || m[5]), mi = +(m[3] || m[6]), se = +(m[4] || m[7] || 0);
+      let v = d + mi / 60 + se / 3600; if ('SWO'.includes(hem)) v = -v;
+      vals.push({ hem, v });
+    }
+    const la = vals.find(x => 'NS'.includes(x.hem)), lo = vals.find(x => 'EWLO'.includes(x.hem));
+    if (la && lo) { out.lat = la.v; out.lon = lo.v; }
+    // Graus decimais: -19.884512, -43.958321
+    if (out.lat == null) {
+      const dm = t.match(/(-?\d{1,2}\.\d{4,})[\s;,]+(-?\d{1,3}\.\d{4,})/);
+      if (dm) { out.lat = +dm[1]; out.lon = +dm[2]; }
+    }
+    // UTM: 23K 0610000 7800000  ou  23S E 610000 N 7800000
+    if (out.lat == null) {
+      const um = t.match(/(\d{1,2})\s?([C-X])?\s*(?:E\s*)?(\d{6,7}(?:\.\d+)?)\s*(?:m?E)?\s*(?:N\s*)?(\d{7}(?:\.\d+)?)/i);
+      if (um) {
+        const zone = +um[1], band = (um[2] || 'K').toUpperCase();
+        const r = this.utmToLatLon(+um[3], +um[4], zone, band < 'N');
+        out.lat = r.lat; out.lon = r.lon; out.utm = `${zone}${band} ${um[3]} ${um[4]}`;
+      }
+    }
+    const alt = t.match(/(?:alt|altitude|elev|eleva\S*|cota)\D{0,6}(-?\d{1,4}(?:\.\d+)?)\s*m/i) || t.match(/(-?\d{2,4}(?:\.\d+)?)\s*m\b/);
+    if (alt) out.alt = +alt[1];
+    const nm = t.match(/\b([A-Z]{1,5}[-_ ]?\d{1,5}[A-Z]?)\b/);
+    if (nm && !/^\d+[C-X]$/.test(nm[1])) out.name = nm[1].replace(' ', '-');
+    const dt = t.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/) || t.match(/(\d{1,2})[\/.-]([A-Za-z]{3})[\/.-](\d{2,4})/);
+    if (dt) out.date = dt[0];
+    return out;
+  },
+
   // Texto: nome;lat;lon[;alt]  ou  nome;E;N;fuso;hem
   fromText(text) {
     const pts = [];

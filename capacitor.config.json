@@ -1,6 +1,8 @@
 {
   "appId": "br.com.furospesquisa.app",
-  "appName": "Furos de Pesquisa",
+  "appName": "JC PROJETO",
   "webDir": "www",
-  "android": { "allowMixedContent": true }
+  "android": {
+    "allowMixedContent": true
+  }
 }

@@ -1,182 +1,458 @@
-// ===== App principal =====
+// ===== Furos de Pesquisa — app principal =====
 const $ = s => document.querySelector(s);
-const toast = (m, t = 2600) => { const e = $('#toast'); e.textContent = m; e.style.display = 'block'; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', t); };
-
-// Paleta para os metros (cada metro uma cor; pode ser alterada)
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const toast = (m, t = 2800) => { const e = $('#toast'); e.textContent = m; e.style.display = 'block'; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', t); };
+const busy = (txt) => { $('#busy').hidden = !txt; if (txt) $('#busy-txt').textContent = txt; };
 const PALETTE = ['#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4', '#46f0f0', '#f032e6', '#bcf60c', '#fabebe', '#008080', '#e6beff', '#9a6324', '#fffac8', '#800000', '#aaffc3', '#808000', '#ffd8b1', '#000075', '#808080'];
 const meterColor = i => PALETTE[i % PALETTE.length];
+const nowLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+
+// Camada de mapa que guarda os tiles no celular (funciona offline depois de visto/baixado)
+L.TileLayer.Cached = L.TileLayer.extend({
+  createTile(coords, done) {
+    const img = document.createElement('img'); img.alt = '';
+    const url = this.getTileUrl(coords);
+    cachedBlob(url).then(b => { img.onload = () => { URL.revokeObjectURL(img.src); done(null, img); }; img.src = URL.createObjectURL(b); })
+      .catch(e => done(e, img));
+    return img;
+  }
+});
 
 const App = window.App = {
-  holes: [], current: null, markers: {}, gps: null, tapMode: false,
+  filt: { plan: true, exec: true, canc: true }, holes: [], current: null, tab: 'dados', markers: {}, trackLayers: {}, gps: null, fixes: [], tapMode: false, urls: [],
+  cfg: { avg: 15, maxAcc: 30 },
 
   async init() {
-    this.initNav();
+    document.querySelectorAll('#sidenav button[data-view]').forEach(b => b.onclick = () => this.show(b.dataset.view));
+    $('#menu-btn').onclick = () => this.toggleNav(); $('#nav-shade').onclick = () => this.toggleNav(false);
+    const ah = (await DB.get('navAutoHide')) !== false; $('#nav-autohide').checked = ah; this.setPinned(!ah);
+    $('#nav-autohide').onchange = e => { DB.set('navAutoHide', e.target.checked); this.setPinned(!e.target.checked); };
+    document.querySelectorAll('#side-tabs button').forEach(b => b.onclick = () => { this.tab = b.dataset.tab; this.renderSide(); });
+    this.cfg.avg = (await DB.get('gpsAvg')) || 15; this.cfg.maxAcc = (await DB.get('gpsMaxAcc')) || 30;
+    this.filt = Object.assign(this.filt, (await DB.get('filters')) || {});
     this.initMap();
-    await this.reload();
+    await this.reload(); await this.drawTracks(); await this.drawPdfMaps();
     this.initGPS();
     this.bindUI();
+    this.updateNet(); addEventListener('online', () => this.updateNet()); addEventListener('offline', () => this.updateNet());
   },
-
-  initNav() {
-    document.querySelectorAll('nav button').forEach(b => b.onclick = () => this.show(b.dataset.view));
+  updateNet() {
+    const on = navigator.onLine, n = $('#net'); n.textContent = on ? 'online' : 'offline'; n.className = 'net ' + (on ? 'on' : 'off');
+    if (on) AI.processPending(p => { if (this.current && this.current.id === p.holeId) this.applyAI(p, true); });
+  },
+  toggleNav(open) {
+    if (document.body.classList.contains('pinned')) return;
+    const n = $('#sidenav'), o = open ?? !n.classList.contains('open');
+    n.classList.toggle('open', o); $('#nav-shade').classList.toggle('show', o);
+    clearTimeout(this._navT); if (o) this._navT = setTimeout(() => this.toggleNav(false), 6000);
+  },
+  setPinned(p) {
+    document.body.classList.toggle('pinned', p); $('#sidenav').classList.toggle('open', p); $('#nav-shade').classList.remove('show');
+    setTimeout(() => { this.map && this.map.invalidateSize(); window.Viewer3D && Viewer3D.resize && Viewer3D.inited && Viewer3D.resize(); }, 260);
   },
   show(v) {
-    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+    $('#view-title').textContent = { map: 'Mapa', list: 'Furos', photos: 'Fotos', '3d': '3D', settings: 'Ajustes' }[v];
+    this.toggleNav(false);
+    document.querySelectorAll('#sidenav button[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === v));
     document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
     if (v === 'map') setTimeout(() => this.map.invalidateSize(), 50);
     if (v === 'list') this.renderList();
     if (v === 'photos') this.renderPhotos();
-    if (v === '3d') window.Viewer3D && Viewer3D.onShow();
+    if (v === 'settings') this.renderSettings();
+    window.Viewer3D && Viewer3D.setActive(v === '3d');
   },
+  freeUrls() { this.urls.forEach(u => URL.revokeObjectURL(u)); this.urls = []; },
+  url(blob) { const u = URL.createObjectURL(blob); this.urls.push(u); return u; },
 
   // ---------- MAPA ----------
   initMap() {
-    this.map = L.map('map', { zoomControl: true }).setView([-15.8, -47.9], 4);
+    this.map = L.map('map', { zoomControl: true, preferCanvas: true }).setView([-15.8, -47.9], 4);
     this.layers = {
-      sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri' }),
-      osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }),
-      topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: 'OpenTopoMap' })
+      sat: new L.TileLayer.Cached('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 20, maxNativeZoom: 18, attribution: 'Esri' }),
+      topo: new L.TileLayer.Cached('https://a.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 17, attribution: 'OpenTopoMap' }),
+      osm: new L.TileLayer.Cached('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap' })
     };
-    this.layerOrder = ['sat', 'topo', 'osm']; this.layerIdx = 0;
-    this.layers.sat.addTo(this.map);
+    this.layerOrder = ['sat', 'topo', 'osm']; this.layerIdx = 0; this.layers.sat.addTo(this.map);
     this.map.on('click', e => {
       if (!this.tapMode) return;
       this.tapMode = false; $('#btn-add-tap').classList.remove('on');
-      this.newHole({ lat: e.latlng.lat, lon: e.latlng.lng });
+      this.createHole({ lat: e.latlng.lat, lon: e.latlng.lng }, 'Local planejado escolhido no mapa');
     });
   },
+  state(h) { return h.status === 'Cancelado' ? 'canc' : h.execLat != null ? 'exec' : 'plan'; },
+  stateColor: { plan: '#e53935', exec: '#2e7d32', canc: '#9e9e9e' },
+  stateName: { plan: 'A executar (projetado)', exec: 'Executado', canc: 'Cancelado' },
   holeIcon(h) {
+    const c = this.stateColor[this.state(h)];
+    return L.divIcon({ className: '', iconSize: [28, 40], iconAnchor: [14, 40], tooltipAnchor: [12, -26],
+      html: `<svg width="28" height="40" viewBox="0 0 28 40"><path d="M14 1C6.8 1 1 6.8 1 14c0 9.8 13 25 13 25s13-15.2 13-25C27 6.8 21.2 1 14 1z" fill="${c}" stroke="#fff" stroke-width="2"/><circle cx="14" cy="14" r="5" fill="#fff"/></svg>` });
+  },
+  holeIconOld(h) {
+    const c = h.status === 'Concluído' ? '#3cb371' : h.status === 'Paralisado' ? '#e74c3c' : '#f0a830';
     return L.divIcon({ className: '', iconSize: [22, 22], iconAnchor: [11, 11],
-      html: `<div style="width:22px;height:22px;border-radius:50%;background:#f0a830;border:3px solid #111;box-shadow:0 0 0 2px #fff"></div>` });
+      html: `<div style="width:22px;height:22px;border-radius:50%;background:${c};border:3px solid #111;box-shadow:0 0 0 2px #fff"></div>` });
   },
   drawMarkers() {
     Object.values(this.markers).forEach(m => m.remove()); this.markers = {};
     this.holes.forEach(h => {
-      const m = L.marker([h.lat, h.lon], { icon: this.holeIcon(h), draggable: false }).addTo(this.map)
-        .bindTooltip(h.name, { permanent: true, direction: 'right', className: 'hole-label', offset: [12, 0] });
-      m.on('click', () => this.openHole(h.id));
+      if (!this.filt[this.state(h)]) return;
+      const m = L.marker([h.lat, h.lon], { icon: this.holeIcon(h) }).addTo(this.map)
+        .bindTooltip(esc(h.name), { permanent: true, direction: 'right', className: 'hole-label' });
+      // 1 clique: resumo à direita · 2 cliques: abre o furo completo
+      m.on('click', e => { if (this.moving) return; clearTimeout(this._clickT); this._clickT = setTimeout(() => this.showInfo(h), 260); });
+      m.on('dblclick', e => { if (this.moving) return; L.DomEvent.stop(e); clearTimeout(this._clickT); this.hideInfo(); this.openHole(h.id); });
       this.markers[h.id] = m;
+      if (this.deviation(h) > 0.5) {
+        const g = L.layerGroup([L.polyline([[h.planLat, h.planLon], [h.execLat, h.execLon]], { color: '#fff', weight: 2, dashArray: '5 5', interactive: false }),
+          L.circleMarker([h.planLat, h.planLon], { radius: 7, color: '#f0a830', weight: 2, fill: false, interactive: false })]).addTo(this.map);
+        this.markers[h.id + '_p'] = g;
+      }
     });
   },
+  async drawTracks() {
+    Object.values(this.trackLayers).forEach(l => l.remove()); this.trackLayers = {};
+    for (const t of await DB.allTracks())
+      this.trackLayers[t.id] = L.polyline(t.coords, { color: '#00e5ff', weight: 3, opacity: .85 }).bindTooltip(esc(t.name)).addTo(this.map);
+  },
 
-  // ---------- GPS ----------
+  // ---------- MAPAS PDF (GeoPDF) ----------
+  async drawPdfMaps() {
+    (this.pdfLayers || []).forEach(l => l.remove()); this.pdfLayers = [];
+    for (const m of (await DB.get('pdfMaps')) || []) {
+      if (m.visible === false) continue;
+      const l = L.imageOverlay(URL.createObjectURL(m.blob), m.bounds, { opacity: m.opacity ?? 0.9, interactive: false }).addTo(this.map);
+      l.bringToFront(); this.pdfLayers.push(l);
+    }
+  },
+  async importPdf(f) {
+    try {
+      busy('Abrindo PDF…');
+      const r = await GeoPDF.build(f, t => busy(t));
+      busy(false);
+      let blob = r.blob, bounds = r.bounds;
+      if (!r.georef) {
+        if (!confirm('Este PDF não tem georreferência gravada.\nQuer posicionar manualmente informando as coordenadas dos cantos?')) return;
+        const tl = prompt('Lat, Long do canto SUPERIOR ESQUERDO (ex.: -19.88, -43.97):'); if (!tl) return;
+        const br = prompt('Lat, Long do canto INFERIOR DIREITO:'); if (!br) return;
+        const [a, b] = tl.split(/[;,\s]+/).map(Number), [c, d] = br.split(/[;,\s]+/).map(Number);
+        if ([a, b, c, d].some(isNaN)) return toast('Coordenadas inválidas');
+        bounds = [[Math.min(a, c), Math.min(b, d)], [Math.max(a, c), Math.max(b, d)]];
+        blob = await new Promise(res => r.canvas.toBlob(res, 'image/png'));
+      }
+      const list = (await DB.get('pdfMaps')) || [];
+      list.push({ id: uid(), name: f.name.replace(/\.pdf$/i, ''), bounds, blob, opacity: 0.9, visible: true, georef: r.georef });
+      await DB.set('pdfMaps', list); await this.drawPdfMaps();
+      this.show('map'); this.map.fitBounds(bounds);
+      toast(r.georef ? 'Mapa PDF georreferenciado adicionado' : 'Mapa PDF posicionado manualmente', 3500);
+    } catch (e) { busy(false); alert('Erro ao abrir PDF: ' + e.message); }
+  },
+  async renderPdfList() {
+    const list = (await DB.get('pdfMaps')) || [];
+    $('#pdf-list').innerHTML = list.length ? '<h3 style="padding:0 10px">Mapas PDF</h3>' + list.map(m => `<div class="hole-card" style="margin:0 10px 8px">
+      <div style="flex:1"><b>${esc(m.name)}</b><small>${m.georef ? 'Georreferenciado' : 'Posicionado manualmente'}</small>
+      <label class="mut">Transparência <input type="range" min="0.2" max="1" step="0.05" value="${m.opacity ?? 0.9}" data-pop="${m.id}"></label></div>
+      <div class="row"><button class="btn sm ghost" data-pvis="${m.id}">${m.visible === false ? 'Mostrar' : 'Ocultar'}</button><button class="btn sm ghost" data-pgo="${m.id}">Ver</button><button class="btn sm red" data-pdel="${m.id}">Apagar</button></div></div>`).join('') : '';
+    const upd = async (id, fn) => { const l = (await DB.get('pdfMaps')) || []; const m = l.find(x => x.id === id); fn(m, l); await DB.set('pdfMaps', l.filter(x => !x._del)); await this.drawPdfMaps(); this.renderPdfList(); };
+    document.querySelectorAll('[data-pop]').forEach(i => i.onchange = () => upd(i.dataset.pop, m => m.opacity = +i.value));
+    document.querySelectorAll('[data-pvis]').forEach(b => b.onclick = () => upd(b.dataset.pvis, m => m.visible = m.visible === false));
+    document.querySelectorAll('[data-pdel]').forEach(b => b.onclick = () => confirm('Apagar este mapa PDF?') && upd(b.dataset.pdel, m => m._del = true));
+    document.querySelectorAll('[data-pgo]').forEach(b => b.onclick = () => { const m = list.find(x => x.id === b.dataset.pgo); this.show('map'); this.map.fitBounds(m.bounds); });
+  },
+
+  // ---------- GPS (com filtro para não oscilar) ----------
   initGPS() {
     if (!navigator.geolocation) return $('#gps-info').textContent = 'GPS indisponível';
-    navigator.geolocation.watchPosition(p => {
-      const c = p.coords; this.gps = c;
-      const u = Geo.latLonToUtm(c.latitude, c.longitude);
-      $('#gps-info').innerHTML = `${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)} ±${Math.round(c.accuracy)}m` +
-        `${c.altitude != null ? ' | Alt ' + c.altitude.toFixed(1) + 'm' : ''}<br>UTM ${u.zone}${u.hem} E ${u.E.toFixed(1)} N ${u.N.toFixed(1)}`;
-      const ll = [c.latitude, c.longitude];
-      if (!this.gpsMarker) {
-        this.gpsMarker = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#1e90ff', fillOpacity: 1 }).addTo(this.map);
-        this.gpsCircle = L.circle(ll, { radius: c.accuracy, color: '#1e90ff', weight: 1, fillOpacity: .1 }).addTo(this.map);
-      } else { this.gpsMarker.setLatLng(ll); this.gpsCircle.setLatLng(ll).setRadius(c.accuracy); }
-    }, e => $('#gps-info').textContent = 'GPS: ' + e.message, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+    navigator.geolocation.watchPosition(p => this.onFix(p.coords), e => $('#gps-info').textContent = 'GPS: ' + e.message,
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 });
+  },
+  onFix(c) {
+    const f = { lat: c.latitude, lon: c.longitude, alt: c.altitude, acc: c.accuracy || 99, t: Date.now() };
+    this.rawFix = f;
+    if (this.collecting) this.collecting.push(f);
+    // descarta leituras ruins (a menos que não haja nada melhor)
+    if (f.acc > this.cfg.maxAcc && this.gps && this.gps.acc <= this.cfg.maxAcc && Date.now() - this.gps.t < 30000) return;
+    this.fixes = this.fixes.filter(x => Date.now() - x.t < 10000).concat(f).slice(-8);
+    // média ponderada pela precisão das últimas leituras (suaviza a oscilação)
+    let sw = 0, la = 0, lo = 0, al = 0, aw = 0;
+    for (const x of this.fixes) { const w = 1 / (x.acc * x.acc); sw += w; la += x.lat * w; lo += x.lon * w; if (x.alt != null) { al += x.alt * w; aw += w; } }
+    const s = { lat: la / sw, lon: lo / sw, alt: aw ? al / aw : null, acc: Math.min(...this.fixes.map(x => x.acc)), t: f.t };
+    const prev = this.gps; this.gps = s;
+    const u = Geo.latLonToUtm(s.lat, s.lon);
+    $('#gps-info').innerHTML = `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)} ±${Math.round(f.acc)}m${s.alt != null ? ' | Alt ' + s.alt.toFixed(0) + 'm' : ''}<br>UTM ${u.zone}${u.hem} E ${u.E.toFixed(0)} N ${u.N.toFixed(0)}`;
+    const ll = [s.lat, s.lon];
+    if (!this.gpsMarker) {
+      this.gpsCircle = L.circle(ll, { radius: s.acc, color: '#1e90ff', weight: 1, fillOpacity: .08, interactive: false }).addTo(this.map);
+      this.gpsMarker = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#1e90ff', fillOpacity: 1, interactive: false }).addTo(this.map);
+    } else if (!prev || this.map.distance(ll, [prev.lat, prev.lon]) > 1 || Math.abs(prev.acc - s.acc) > 2) {
+      this.gpsMarker.setLatLng(ll); this.gpsCircle.setLatLng(ll).setRadius(s.acc);
+    }
+  },
+  // Coleta leituras por N segundos e faz a média (posição mais estável para o furo)
+  async gpsAverage() {
+    const N = this.cfg.avg; this.collecting = [];
+    for (let i = N; i > 0; i--) { busy(`Fixando posição do furo… ${i}s (${this.collecting.length} leituras)`); await new Promise(r => setTimeout(r, 1000)); }
+    let pts = this.collecting; this.collecting = null; busy(false);
+    if (!pts.length && this.gps) pts = [this.gps];
+    if (!pts.length) throw new Error('Sem sinal de GPS');
+    const best = Math.min(...pts.map(p => p.acc)); pts = pts.filter(p => p.acc <= Math.max(best * 2, this.cfg.maxAcc));
+    let sw = 0, la = 0, lo = 0, al = 0, aw = 0;
+    for (const x of pts) { const w = 1 / (x.acc * x.acc); sw += w; la += x.lat * w; lo += x.lon * w; if (x.alt != null) { al += x.alt * w; aw += w; } }
+    return { lat: la / sw, lon: lo / sw, alt: aw ? +(al / aw).toFixed(1) : null, acc: best, n: pts.length };
   },
 
   // ---------- DADOS ----------
   async reload() {
     this.holes = (await DB.allHoles()).sort((a, b) => a.name.localeCompare(b.name, 'pt', { numeric: true }));
-    this.drawMarkers();
-    this.fill3DSelect();
+    this.holes.forEach(h => this.migrate(h));
+    this.drawMarkers(); this.fill3DSelect();
     if (this.holes.length && !this._fitted) { this._fitted = true; this.fitAll(); }
   },
-  fitAll() {
-    if (!this.holes.length) return;
-    this.map.fitBounds(L.latLngBounds(this.holes.map(h => [h.lat, h.lon])).pad(0.3), { maxZoom: 17 });
+  migrate(h) {
+    h.team = h.team || { supervisor: { name: '', phone: '', doc: '' }, members: [] };
+    h.log = h.log || []; h.status = h.status || 'Em andamento';
+    if (h.start === undefined) h.start = h.date ? h.date + 'T07:00' : '';
+    if (h.end === undefined) h.end = '';
+    if (h.planLat === undefined) { h.planLat = h.lat; h.planLon = h.lon; h.execLat = h.execLat ?? null; h.execLon = h.execLon ?? null; }
+    return h;
   },
+  fitAll() { if (this.holes.length) this.map.fitBounds(L.latLngBounds(this.holes.map(h => [h.lat, h.lon])).pad(0.3), { maxZoom: 17 }); },
   fill3DSelect() {
-    const s = $('#sel-3d-hole'); if (!s) return;
-    const v = s.value;
-    s.innerHTML = '<option value="">Todos os furos</option>' + this.holes.map(h => `<option value="${h.id}">${h.name}</option>`).join('');
-    s.value = v;
+    const s = $('#sel-3d-hole'), v = s.value;
+    s.innerHTML = '<option value="">Todos os furos</option>' + this.holes.map(h => `<option value="${h.id}">${esc(h.name)}</option>`).join(''); s.value = v;
   },
-  makeHole(o) {
-    return { id: uid(), name: o.name || `FURO-${String(this.holes.length + 1).padStart(3, '0')}`, lat: o.lat, lon: o.lon,
-      alt: o.alt ?? null, diameter: 3, depth: 0, azimuth: 0, dip: 90, date: new Date().toISOString().slice(0, 10),
-      notes: '', meters: [], created: Date.now() };
+  nextName() { return `FURO-${String(this.holes.length + 1).padStart(3, '0')}`; },
+  // kind: 'plan' (planejada: importada, digitada, toque) ou 'exec' (executada: GPS, foto da tela do GPS)
+  setLoc(h, kind, lat, lon) {
+    if (kind === 'plan') { h.planLat = lat; h.planLon = lon; } else { h.execLat = lat; h.execLon = lon; }
+    h.lat = h.execLat ?? h.planLat ?? lat; h.lon = h.execLon ?? h.planLon ?? lon;
   },
-  async newHole(o) {
-    const h = this.makeHole(o);
-    if (!o.name) { const n = prompt('Nome do furo:', h.name); if (n === null) return; h.name = n.trim() || h.name; }
-    await DB.putHole(h); await this.reload();
-    this.openHole(h.id); toast('Furo criado: ' + h.name);
+  deviation(h) { return h.planLat != null && h.execLat != null ? L.latLng(h.planLat, h.planLon).distanceTo([h.execLat, h.execLon]) : null; },
+  makeHole(o, kind = 'plan') {
+    const h = this.migrate({ id: uid(), name: o.name || this.nextName(), lat: o.lat, lon: o.lon, planLat: kind === 'plan' ? o.lat : null, planLon: kind === 'plan' ? o.lon : null,
+      execLat: kind === 'exec' ? o.lat : null, execLon: kind === 'exec' ? o.lon : null, alt: o.alt ?? null, diameter: 3, azimuth: 0, dip: 90,
+      method: 'Trado manual', start: kind === 'exec' ? nowLocal() : '', end: '', pauseHours: 0, notes: o.notes || '', meters: [], created: Date.now() });
+    return h;
+  },
+
+  // Diálogo único para salvar furo (GPS, digitado, toque, foto da tela do GPS)
+  holeDialog(pre = {}, info = '', imgBlob = null) {
+    const d = $('#dlg-coord'), f = $('#form-coord');
+    f.reset(); $('#coord-geo').hidden = false; $('#coord-utm').hidden = true;
+    f.name.value = pre.name || this.nextName(); f.lat.value = pre.lat != null ? (+pre.lat).toFixed(7) : ''; f.lon.value = pre.lon != null ? (+pre.lon).toFixed(7) : '';
+    f.alt.value = pre.alt ?? ''; $('#dlg-info').textContent = info;
+    const im = $('#dlg-img'); im.hidden = !imgBlob; if (imgBlob) im.src = this.url(imgBlob);
+    d.showModal();
+    return new Promise(res => {
+      f.onsubmit = ev => {
+        if (!ev.submitter || ev.submitter.value !== 'ok') return res(null);
+        const v = Object.fromEntries(new FormData(f));
+        const p = v.sys === 'utm' ? Geo.utmToLatLon(+v.e, +v.n, +v.zone, v.hem === 'S') : { lat: +v.lat, lon: +v.lon };
+        if (!v.lat && v.sys !== 'utm' || isNaN(p.lat) || isNaN(p.lon) || Math.abs(p.lat) > 90 || Math.abs(p.lon) > 180) { ev.preventDefault(); return toast('Coordenada inválida'); }
+        res({ ...p, name: v.name.trim(), alt: v.alt !== '' ? +v.alt : null });
+      };
+    });
+  },
+  async createHole(pre, info, imgBlob, notes, kind = 'plan') {
+    const v = await this.holeDialog(pre, info, imgBlob); if (!v) return null;
+    // se já existe furo planejado com esse nome, registra como executado nele
+    const same = kind === 'exec' && this.holes.find(x => x.name.toLowerCase() === v.name.toLowerCase());
+    if (same && confirm(`Já existe o furo ${same.name} (planejado). Registrar esta posição como coordenada EXECUTADA dele?`)) {
+      const h = this.migrate(await DB.getHole(same.id)); this.setLoc(h, 'exec', v.lat, v.lon); if (v.alt != null) h.alt = v.alt; if (!h.start) h.start = nowLocal();
+      await DB.putHole(h); if (imgBlob) await DB.putPhoto({ id: uid(), holeId: h.id, meter: -1, name: 'tela-gps.jpg', date: Date.now(), blob: imgBlob });
+      await this.reload(); toast(`Executada registrada · desvio ${this.deviation(h).toFixed(1)} m`); this.openHole(h.id); return h;
+    }
+    const h = this.makeHole({ ...v, notes }, kind);
+    await DB.putHole(h);
+    if (imgBlob) await DB.putPhoto({ id: uid(), holeId: h.id, meter: -1, name: 'tela-gps.jpg', date: Date.now(), blob: imgBlob });
+    await this.reload(); this.map.setView([h.lat, h.lon], Math.max(this.map.getZoom(), 17));
+    toast('Furo salvo: ' + h.name); this.openHole(h.id);
+    return h;
   },
   async save() {
-    const h = this.current; if (!h) return;
-    h.depth = h.meters.length;
+    const h = this.current; if (!h) return; h.updated = Date.now();
     await DB.putHole(h);
-    const idx = this.holes.findIndex(x => x.id === h.id); if (idx >= 0) this.holes[idx] = h;
-    this.markers[h.id] && this.markers[h.id].setLatLng([h.lat, h.lon]).setTooltipContent(h.name);
-    this.fill3DSelect();
-    window.Viewer3D && Viewer3D.refreshHole(h);
+    const i = this.holes.findIndex(x => x.id === h.id); if (i >= 0) this.holes[i] = h;
+    const m = this.markers[h.id]; if (m) { m.setLatLng([h.lat, h.lon]).setTooltipContent(esc(h.name)); m.setIcon(this.holeIcon(h)); }
+    if (!this.moving) this.drawMarkers();
+    this.fill3DSelect(); window.Viewer3D && Viewer3D.refreshHole(h);
   },
 
-  // ---------- PAINEL LATERAL ----------
+  // Mover furo arrastando no mapa
+  startMove(h) {
+    this.closeSide(); this.show('map'); this.moving = h;
+    const m = this.markers[h.id]; this.map.setView([h.lat, h.lon], Math.max(this.map.getZoom(), 18));
+    m.dragging.enable(); $('#move-name').textContent = h.name; $('#move-bar').hidden = false;
+  },
+  async endMove(ok) {
+    const h = this.moving; if (!h) return; const m = this.markers[h.id];
+    m.dragging.disable(); $('#move-bar').hidden = true; this.moving = null;
+    if (ok) { const ll = m.getLatLng(); this.current = await DB.getHole(h.id); this.migrate(this.current); this.setLoc(this.current, this.current.execLat != null ? 'exec' : 'plan', ll.lat, ll.lng); await this.save(); toast('Novo local salvo'); this.openHole(h.id); }
+    else m.setLatLng([h.lat, h.lon]);
+  },
+
+  // ---------- RESUMO DO FURO (1 clique) ----------
+  showInfo(h, meter = null) {
+    const st = this.state(h), loc = h.execLat != null ? [h.execLat, h.execLon] : [h.planLat ?? h.lat, h.planLon ?? h.lon], u = Geo.latLonToUtm(loc[0], loc[1]);
+    const m = meter != null ? h.meters[meter] : null, c = $('#info-card');
+    c.style.borderLeftColor = this.stateColor[st];
+    c.innerHTML = `<h3>${esc(h.name)} <button class="x" id="ic-x">✕</button></h3>
+      <span class="badge" style="background:${this.stateColor[st]}">${this.stateName[st]}</span>
+      <table style="margin-top:8px">
+        <tr><td>Local (${h.execLat != null ? 'executado' : 'planejado'})</td><td>${loc[0].toFixed(6)}, ${loc[1].toFixed(6)}<br><small>UTM ${u.zone}${u.hem} E ${u.E.toFixed(0)} N ${u.N.toFixed(0)}</small></td></tr>
+        ${this.deviation(h) != null ? `<tr><td>Desvio do projeto</td><td>${this.deviation(h).toFixed(1)} m</td></tr>` : ''}
+        <tr><td>Data de início</td><td>${Export.fmtDT(h.start)}</td></tr>
+        <tr><td>Data final</td><td>${Export.fmtDT(h.end)}</td></tr>
+        <tr><td>Profundidade</td><td>${h.meters.length} m · Ø ${h.diameter}"</td></tr>
+        <tr><td>Supervisor</td><td>${esc(h.team.supervisor.name) || '—'}</td></tr>
+        ${m ? `<tr><td>Metro selecionado</td><td><b style="color:${m.color}">■</b> ${meter}–${meter + 1} m · ${esc(m.material) || 'sem material'}</td></tr>` : ''}
+        ${h.status === 'Cancelado' && h.cancelReason ? `<tr><td>Motivo</td><td>${esc(h.cancelReason)}</td></tr>` : ''}
+      </table>
+      <button class="btn" id="ic-open" style="width:100%;margin-top:10px">Abrir furo completo</button>
+      <p class="mut" style="margin:6px 0 0;text-align:center">Dica: dois toques no furo também abrem</p>`;
+    c.hidden = false;
+    $('#ic-x').onclick = () => this.hideInfo();
+    $('#ic-open').onclick = () => { this.hideInfo(); this.openHole(h.id, meter); };
+  },
+  hideInfo() { $('#info-card').hidden = true; },
+
+  // ---------- CURVAS DE NÍVEL NO MAPA ----------
+  async drawContours() {
+    if (this.contourLayer) { this.contourLayer.remove(); this.contourLayer = null; }
+    if (!this.showContours) return;
+    const z = this.map.getZoom();
+    if (z < 12) return toast('Aproxime o mapa para ver as curvas de nível', 1800);
+    const b = this.map.getBounds(), dz = Math.min(15, Math.max(11, z - 1));
+    const token = (this._ctok = (this._ctok || 0) + 1);
+    try {
+      const sz = this.map.getSize(), cols = Math.min(260, Math.round(sz.x / 4)), rows = Math.min(260, Math.round(sz.y / 4));
+      const G = await Contour.grid(b.getNorth(), b.getSouth(), b.getEast(), b.getWest(), dz, cols, rows);
+      if (token !== this._ctok || !this.showContours) return;
+      const step = Contour.interval(G.min, G.max), lines = Contour.lines(G, step);
+      const toLL = (x, y) => [b.getNorth() - (b.getNorth() - b.getSouth()) * y / (rows - 1), b.getWest() + (b.getEast() - b.getWest()) * x / (cols - 1)];
+      const grp = L.layerGroup();
+      for (const ln of lines) {
+        grp.addLayer(L.polyline(ln.segs.map(s => [toLL(s[0], s[1]), toLL(s[2], s[3])]), { color: ln.index ? '#ffcc66' : '#ffe9b0', weight: ln.index ? 1.8 : 0.8, opacity: .85, interactive: false }));
+        if (ln.index) for (let i = 0; i < ln.segs.length; i += 120) {
+          const s = ln.segs[i]; grp.addLayer(L.tooltip({ permanent: true, direction: 'center', className: 'contour-lbl' }).setLatLng(toLL(s[0], s[1])).setContent(ln.level + ' m'));
+        }
+      }
+      grp.addTo(this.map); this.contourLayer = grp;
+      toast(`Curvas de nível a cada ${step} m (${Math.round(G.min)}–${Math.round(G.max)} m)`, 1800);
+    } catch (e) { if (token === this._ctok) toast(navigator.onLine ? 'Área grande demais para curvas: aproxime o mapa' : 'Sem relevo guardado desta área (use ⬇ Offline com internet)', 3000); }
+  },
+
+  // ---------- PAINEL DO FURO ----------
   async openHole(id, meterIdx = null) {
     const h = await DB.getHole(id); if (!h) return;
-    this.current = h;
-    $('#side-title').textContent = h.name;
-    $('#side').classList.add('open');
+    this.current = this.migrate(h); $('#side-title').textContent = h.name; $('#side').classList.add('open');
+    if (meterIdx != null) this.tab = 'metros';
     await this.renderSide(meterIdx);
   },
-  closeSide() { $('#side').classList.remove('open'); this.current = null; },
-
+  closeSide() { $('#side').classList.remove('open'); this.current = null; this.freeUrls(); },
   async renderSide(openMeter = null) {
-    const h = this.current, b = $('#side-body');
-    const photos = await DB.photosOf(h.id);
-    const u = Geo.latLonToUtm(h.lat, h.lon);
+    document.querySelectorAll('#side-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === this.tab));
+    this.freeUrls();
+    const fn = { dados: 'tabDados', metros: 'tabMetros', equipe: 'tabEquipe', diario: 'tabDiario', relatorio: 'tabRelatorio' }[this.tab];
+    await this[fn](openMeter);
+  },
+
+  tabDados() {
+    const h = this.current, b = $('#side-body'), u = Geo.latLonToUtm(h.lat, h.lon);
+    const diams = [2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 8, 10, 12];
     b.innerHTML = `
-      <label>Nome <input id="f-name" value="${h.name}"></label>
-      <div class="grid2">
-        <label>Latitude <input id="f-lat" type="number" step="any" value="${h.lat}"></label>
-        <label>Longitude <input id="f-lon" type="number" step="any" value="${h.lon}"></label>
+      <label>Nome do furo <input id="f-name" value="${esc(h.name)}"></label>
+      ${['plan', 'exec'].map(k => { const la = h[k + 'Lat'], lo = h[k + 'Lon'], uu = la != null ? Geo.latLonToUtm(la, lo) : null;
+        return `<div class="card"><b>${k === 'plan' ? '📐 Coordenada planejada' : '✅ Coordenada executada'}</b>
+        <div class="grid2"><label>Latitude <input data-c="${k}Lat" type="number" step="any" value="${la ?? ''}"></label>
+        <label>Longitude <input data-c="${k}Lon" type="number" step="any" value="${lo ?? ''}"></label></div>
+        <small class="mut">${uu ? `UTM ${uu.zone}${uu.hem}: E ${uu.E.toFixed(2)} | N ${uu.N.toFixed(2)}` : 'não registrada'}</small></div>`; }).join('')}
+      ${this.deviation(h) != null ? `<p class="mut">Desvio planejada → executada: <b style="color:var(--acc)">${this.deviation(h).toFixed(2)} m</b></p>` : ''}
+      <div class="row" style="margin:8px 0">
+        <button class="btn sm ghost" id="b-move">✋ Mover no mapa</button>
+        <button class="btn sm ghost" id="b-here">📍 Registrar executada (GPS)</button>
+        <button class="btn sm ghost" id="b-goto">Ver no mapa</button>
+        <button class="btn sm ghost" id="b-3d">Ver em 3D</button>
       </div>
-      <small style="color:var(--mut)">UTM ${u.zone}${u.hem}: E ${u.E.toFixed(2)} | N ${u.N.toFixed(2)}</small>
       <div class="grid2">
         <label>Cota (m) <input id="f-alt" type="number" step="any" value="${h.alt ?? ''}"></label>
         <label>Diâmetro (polegadas)
-          <select id="f-diam">${[2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 8, 10, 12].map(d => `<option ${d == h.diameter ? 'selected' : ''}>${d}</option>`).join('')}
-          ${[2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 8, 10, 12].includes(+h.diameter) ? '' : `<option selected>${h.diameter}</option>`}<option value="outro">Outro…</option></select></label>
+          <select id="f-diam">${diams.map(d => `<option ${d == h.diameter ? 'selected' : ''}>${d}</option>`).join('')}
+          ${diams.includes(+h.diameter) ? '' : `<option selected>${h.diameter}</option>`}<option value="outro">Outro…</option></select></label>
+        <label>Método / equipamento <input id="f-method" list="methods" value="${esc(h.method)}"></label>
+        <label>Status <select id="f-status">${['Em andamento', 'Paralisado', 'Concluído', 'Cancelado'].map(s => `<option ${s === h.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+        <label>Início <input id="f-start" type="datetime-local" value="${h.start || ''}"></label>
+        <label>Término <input id="f-end" type="datetime-local" value="${h.end || ''}"></label>
         <label>Azimute (°) <input id="f-az" type="number" value="${h.azimuth}"></label>
-        <label>Inclinação (° , 90 = vertical) <input id="f-dip" type="number" value="${h.dip}"></label>
-        <label>Data <input id="f-date" type="date" value="${h.date}"></label>
-        <label>Profundidade <input disabled value="${h.meters.length} m"></label>
+        <label>Inclinação (90 = vertical) <input id="f-dip" type="number" value="${h.dip}"></label>
       </div>
-      <label>Observações <textarea id="f-notes" rows="2">${h.notes || ''}</textarea></label>
-      <div class="row">
-        <button class="btn sm ghost" id="b-here">Usar posição GPS atual</button>
-        <button class="btn sm ghost" id="b-goto">Ver no mapa</button>
-        <button class="btn sm ghost" id="b-3d">Ver em 3D</button>
-        <button class="btn sm red" id="b-del">Excluir furo</button>
-      </div>
-      <h3 style="margin:16px 0 4px">Metros perfurados</h3>
-      <div id="meters"></div>
-      <div class="row" style="margin-top:8px">
-        <button class="btn" id="b-addm">+ Adicionar metro</button>
-        <button class="btn ghost" id="b-addn">+ Vários metros</button>
-      </div>`;
+      <datalist id="methods"><option>Trado manual</option><option>Trado mecanizado</option><option>Sondagem rotativa</option><option>Sondagem a percussão (SPT)</option><option>Poço / trincheira</option><option>Circulação reversa (RC)</option></datalist>
+      <label>Observações <textarea id="f-notes" rows="3">${esc(h.notes)}</textarea></label>
+      ${h.status === 'Cancelado' ? `<p class="mut">🚫 Cancelado${h.cancelReason ? ': ' + esc(h.cancelReason) : ''}</p>` : ''}
+      <div class="row" style="margin-top:14px">${h.status === 'Cancelado' ? '<button class="btn ghost" id="b-cancel">↩ Reativar furo</button>' : '<button class="btn ghost" id="b-cancel">🚫 Cancelar furo</button>'}<button class="btn red" id="b-del">🗑 Apagar furo</button></div>`;
+    const bind = (id, k, f = v => v) => $(id).onchange = e => { h[k] = f(e.target.value); this.save(); if (k === 'name') $('#side-title').textContent = h.name; if (k === 'lat' || k === 'lon') this.renderSide(); };
+    bind('#f-name', 'name', v => v.trim() || h.name);
+    b.querySelectorAll('[data-c]').forEach(inp => inp.onchange = async () => {
+      const k = inp.dataset.c, kind = k.slice(0, 4), la = b.querySelector(`[data-c=${kind}Lat]`).value, lo = b.querySelector(`[data-c=${kind}Lon]`).value;
+      if (la === '' && lo === '') { h[kind + 'Lat'] = h[kind + 'Lon'] = null; if (h.execLat == null && h.planLat == null) return toast('O furo precisa de ao menos uma coordenada'); this.setLoc(h, kind === 'plan' ? 'exec' : 'plan', h.lat, h.lon); }
+      else if (la !== '' && lo !== '') this.setLoc(h, kind, +la, +lo); else return;
+      await this.save(); this.drawMarkers(); this.renderSide();
+    });
+    bind('#f-alt', 'alt', v => v === '' ? null : parseFloat(v)); bind('#f-az', 'azimuth', parseFloat); bind('#f-dip', 'dip', parseFloat);
+    bind('#f-method', 'method'); bind('#f-status', 'status'); bind('#f-start', 'start'); bind('#f-end', 'end'); bind('#f-notes', 'notes');
+    $('#f-diam').onchange = e => {
+      let v = e.target.value;
+      if (v === 'outro') { v = prompt('Diâmetro em polegadas:', h.diameter); if (!v || isNaN(+v.replace(',', '.'))) return this.renderSide(); v = +v.replace(',', '.'); }
+      h.diameter = +v; this.save(); this.renderSide();
+    };
+    $('#b-move').onclick = () => this.startMove(h);
+    $('#b-here').onclick = async () => {
+      if (!this.gps) return toast('Aguardando sinal de GPS…');
+      if (!confirm('Registrar a posição GPS atual como coordenada EXECUTADA (média de ' + this.cfg.avg + ' s)?')) return;
+      try { const p = await this.gpsAverage(); this.setLoc(h, 'exec', p.lat, p.lon); if (p.alt != null) h.alt = p.alt; if (!h.start) h.start = nowLocal(); await this.save(); this.renderSide(); toast(`Local atualizado (±${Math.round(p.acc)} m)`); } catch (e) { toast(e.message); }
+    };
+    $('#b-goto').onclick = () => { this.show('map'); this.map.setView([h.lat, h.lon], 18); };
+    $('#b-3d').onclick = () => { this.closeSide(); $('#sel-3d-hole').value = h.id; this.show('3d'); Viewer3D.build(); };
+    $('#b-cancel').onclick = async () => {
+      if (h.status === 'Cancelado') { h.status = h.prevStatus || 'Em andamento'; h.cancelReason = ''; }
+      else { const r = prompt(`Cancelar o furo ${h.name}? Informe o motivo (opcional):`, ''); if (r === null) return; h.prevStatus = h.status; h.status = 'Cancelado'; h.cancelReason = r; }
+      await this.save(); this.renderSide(); toast(h.status === 'Cancelado' ? 'Furo cancelado (alfinete cinza)' : 'Furo reativado');
+    };
+    $('#b-del').onclick = async () => {
+      if (!confirm(`Apagar o furo ${h.name} com todas as fotos? Isso não pode ser desfeito.`)) return;
+      await DB.delHole(h.id); this.closeSide(); await this.reload(); toast('Furo apagado');
+    };
+  },
 
+  async tabMetros(openMeter) {
+    const h = this.current, b = $('#side-body');
+    const photos = await DB.photosOf(h.id);
+    b.innerHTML = `<p class="mut">Profundidade: <b>${h.meters.length} m</b> · Toque no metro para abrir. Fotos de material são descritas pela IA quando houver internet.</p><div id="meters"></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="b-addm">+ 1 metro</button><button class="btn ghost" id="b-addn">+ Vários metros</button></div>`;
     const mw = $('#meters');
     h.meters.forEach((m, i) => {
       const ph = photos.filter(p => p.meter === i);
       const d = document.createElement('div');
       d.className = 'meter' + (openMeter === i ? ' open hl' : '');
+      const aiBoxes = ph.filter(p => p.ai || p.aiStatus === 'pending').map(p => p.ai
+        ? `<div class="ai-box">🤖 <b>${esc(p.ai.material)}</b> · ${esc(p.ai.cor || '')} · ${esc(p.ai.textura || '')} <small>(confiança ${esc(p.ai.confianca || '?')})</small><br>${esc(p.ai.descricao)}
+            <br><button class="btn sm" data-useai="${p.id}" style="margin-top:6px">Usar no metro</button></div>`
+        : `<div class="ai-box pend">⏳ Descrição da IA pendente — será feita quando houver internet.</div>`).join('');
       d.innerHTML = `
-        <div class="meter-h"><span class="sw" style="background:${m.color}"></span>
-          <b>${i}–${i + 1} m</b> <span>${m.material || ''}</span><span class="cnt">📷 ${ph.length}</span></div>
+        <div class="meter-h"><span class="sw" style="background:${m.color}"></span><b>${i}–${i + 1} m</b> <span class="mt">${esc(m.material)}</span><span class="cnt">📷 ${ph.length}</span></div>
         <div class="meter-b">
           <div class="grid2">
-            <label>Material <input data-k="material" value="${m.material || ''}" placeholder="Ex.: Laterita, Saprolito…"></label>
+            <label>Material <input data-k="material" list="mats" value="${esc(m.material)}" placeholder="Ex.: Saprolito"></label>
             <label>Cor no 3D <input data-k="color" type="color" value="${m.color}"></label>
           </div>
-          <label>Descrição <textarea data-k="desc" rows="2">${m.desc || ''}</textarea></label>
+          <label>Descrição <textarea data-k="desc" rows="2">${esc(m.desc)}</textarea></label>
+          ${m.aiDesc ? `<p class="mut">🤖 ${esc(m.aiDesc)}</p>` : ''}
           <label>Recuperação (%) <input data-k="recovery" type="number" min="0" max="100" value="${m.recovery ?? ''}"></label>
-          <div class="thumbs">${ph.map(p => `<div class="thumb"><img data-ph="${p.id}" src="${URL.createObjectURL(p.blob)}"><button data-delph="${p.id}">✕</button></div>`).join('')}</div>
+          <div class="thumbs">${ph.map(p => `<div class="thumb"><img data-ph="${p.id}" src="${this.url(p.blob)}"><button data-delph="${p.id}">✕</button></div>`).join('')}</div>
+          ${aiBoxes}
           <div class="row">
             <label class="btn sm">📷 Câmera<input type="file" accept="image/*" capture="environment" data-add="${i}" hidden></label>
             <label class="btn sm ghost">🖼 Galeria<input type="file" accept="image/*" multiple data-add="${i}" hidden></label>
+            ${ph.length ? `<button class="btn sm ghost" data-redo="${i}">🤖 Descrever com IA</button>` : ''}
             ${i === h.meters.length - 1 ? `<button class="btn sm red" data-delm="${i}">Remover metro</button>` : ''}
           </div>
         </div>`;
@@ -184,66 +460,65 @@ const App = window.App = {
       d.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => {
         m[inp.dataset.k] = inp.type === 'number' ? (inp.value === '' ? null : +inp.value) : inp.value;
         if (inp.dataset.k === 'color') d.querySelector('.sw').style.background = inp.value;
-        if (inp.dataset.k === 'material') d.querySelector('.meter-h span:nth-of-type(2)').textContent = inp.value;
+        if (inp.dataset.k === 'material') d.querySelector('.mt').textContent = inp.value;
         this.save();
       });
       mw.appendChild(d);
     });
-
-    // eventos
-    const bind = (id, k, f = v => v) => $(id).onchange = e => { h[k] = f(e.target.value); this.save(); if (k === 'name') $('#side-title').textContent = h.name; };
-    bind('#f-name', 'name', v => v.trim() || h.name);
-    bind('#f-lat', 'lat', parseFloat); bind('#f-lon', 'lon', parseFloat);
-    bind('#f-alt', 'alt', v => v === '' ? null : parseFloat(v));
-    bind('#f-az', 'azimuth', parseFloat); bind('#f-dip', 'dip', parseFloat);
-    bind('#f-date', 'date'); bind('#f-notes', 'notes');
-    $('#f-diam').onchange = e => {
-      let v = e.target.value;
-      if (v === 'outro') { v = prompt('Diâmetro em polegadas:', h.diameter); if (!v || isNaN(+v.replace(',', '.'))) return this.renderSide(); v = +v.replace(',', '.'); }
-      h.diameter = +v; this.save(); this.renderSide();
-    };
-    $('#b-here').onclick = () => {
-      if (!this.gps) return toast('Aguardando sinal de GPS…');
-      h.lat = this.gps.latitude; h.lon = this.gps.longitude; if (this.gps.altitude != null) h.alt = +this.gps.altitude.toFixed(1);
-      this.save(); this.renderSide();
-    };
-    $('#b-goto').onclick = () => { this.show('map'); this.map.setView([h.lat, h.lon], 18); };
-    $('#b-3d').onclick = () => { this.closeSide(); $('#sel-3d-hole').value = h.id; this.show('3d'); Viewer3D.build(); };
-    $('#b-del').onclick = async () => {
-      if (!confirm(`Excluir o furo ${h.name} e todas as suas fotos?`)) return;
-      await DB.delHole(h.id); this.closeSide(); await this.reload(); toast('Furo excluído');
-    };
+    mw.insertAdjacentHTML('beforeend', `<datalist id="mats">${['Solo orgânico', 'Laterita / canga', 'Saprolito granítico/gnáissico (saibro)', 'Saprolito de máfica/ultramáfica', 'Saprolito de xisto/filito', 'Saprolito de rocha sedimentar', 'Saprolito fragmentário (saprock)', 'Saprolito argiloso', 'Saprolito arenoso', 'Saprolito mineralizado / laterítico', 'Rocha alterada', 'Rocha sã'].map(x => `<option>${x}</option>`).join('')}</datalist>`);
     $('#b-addm').onclick = () => this.addMeters(1);
     $('#b-addn').onclick = () => { const n = parseInt(prompt('Quantos metros adicionar?', '5')); if (n > 0) this.addMeters(n); };
-    b.querySelectorAll('input[data-add]').forEach(inp => inp.onchange = async () => {
-      const mi = +inp.dataset.add;
-      for (const f of inp.files) await DB.putPhoto({ id: uid(), holeId: h.id, holeName: h.name, meter: mi, name: f.name, date: Date.now(), blob: await this.shrink(f) });
-      toast(`${inp.files.length} foto(s) adicionada(s)`); this.renderSide(mi);
-    });
+    b.querySelectorAll('input[data-add]').forEach(inp => inp.onchange = () => this.addPhotos(+inp.dataset.add, inp.files));
     b.querySelectorAll('[data-delph]').forEach(x => x.onclick = async ev => {
-      ev.stopPropagation(); if (!confirm('Excluir esta foto?')) return;
-      const mi = +x.closest('.meter').querySelector('input[data-add]').dataset.add;
-      await DB.delPhoto(x.dataset.delph); this.renderSide(mi);
+      ev.stopPropagation(); if (!confirm('Apagar esta foto?')) return;
+      const p = await DB.getPhoto(x.dataset.delph); await DB.delPhoto(p.id); this.renderSide(p.meter);
     });
     b.querySelectorAll('[data-ph]').forEach(img => img.onclick = () => this.viewPhoto(img.src));
+    b.querySelectorAll('[data-useai]').forEach(x => x.onclick = async () => { const p = await DB.getPhoto(x.dataset.useai); this.applyAI(p, false, true); });
+    b.querySelectorAll('[data-redo]').forEach(x => x.onclick = async () => {
+      const mi = +x.dataset.redo, ps = photos.filter(p => p.meter === mi);
+      busy('IA analisando a foto…');
+      try { const p = ps[ps.length - 1]; await AI.describeMaterial(p); busy(false); this.applyAI(p, false); }
+      catch (e) { busy(false); alert('IA: ' + e.message); }
+    });
     b.querySelectorAll('[data-delm]').forEach(x => x.onclick = async () => {
-      const mi = +x.dataset.delm;
-      if (!confirm(`Remover o metro ${mi}–${mi + 1} e suas fotos?`)) return;
+      const mi = +x.dataset.delm; if (!confirm(`Remover o metro ${mi}–${mi + 1} e suas fotos?`)) return;
       for (const p of photos.filter(p => p.meter === mi)) await DB.delPhoto(p.id);
       h.meters.splice(mi, 1); await this.save(); this.renderSide();
     });
-    if (openMeter != null) setTimeout(() => mw.children[openMeter]?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
+    if (openMeter != null) setTimeout(() => mw.children[openMeter] && mw.children[openMeter].scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
   },
   async addMeters(n) {
     const h = this.current;
     for (let k = 0; k < n; k++) { const i = h.meters.length; h.meters.push({ material: '', desc: '', color: meterColor(i), recovery: null }); }
     await this.save(); this.renderSide(h.meters.length - 1);
   },
-  // Reduz fotos para economizar memória (máx. 1920 px)
-  shrink(file) {
+  async addPhotos(mi, files) {
+    const h = this.current, auto = (await DB.get('aiAuto')) !== false, hasKey = !!(await AI.key());
+    const added = [];
+    for (const f of files) {
+      const p = { id: uid(), holeId: h.id, meter: mi, name: f.name, date: Date.now(), blob: await this.shrink(f), aiStatus: auto && hasKey ? 'pending' : null };
+      await DB.putPhoto(p); added.push(p);
+    }
+    toast(`${files.length} foto(s) salva(s)`); await this.renderSide(mi);
+    if (auto && hasKey && navigator.onLine) {
+      for (const p of added) AI.describeMaterial(p).then(() => this.applyAI(p, true)).catch(e => toast('IA: ' + e.message));
+    }
+  },
+  // Aplica a descrição da IA ao metro (auto = só preenche se estiver vazio)
+  async applyAI(p, auto, force) {
+    const h = this.current && this.current.id === p.holeId ? this.current : this.migrate(await DB.getHole(p.holeId));
+    const m = h.meters[p.meter]; if (!m || !p.ai) return;
+    if (force || !m.material) m.material = p.ai.material;
+    m.aiDesc = [p.ai.cor, p.ai.textura, p.ai.descricao].filter(Boolean).join('. ');
+    if (this.current && this.current.id === h.id) { await this.save(); if (this.tab === 'metros') this.renderSide(p.meter); }
+    else await DB.putHole(h);
+    if (auto) toast(`🤖 IA: ${p.ai.material} (${p.meter}–${p.meter + 1} m)`);
+  },
+  shrink(file, max = 1920) {
     return new Promise(res => {
       const img = new Image(); img.onload = () => {
-        const s = Math.min(1, 1920 / Math.max(img.width, img.height));
+        const s = Math.min(1, max / Math.max(img.width, img.height));
         const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s;
         c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
         c.toBlob(b => res(b || file), 'image/jpeg', 0.85); URL.revokeObjectURL(img.src);
@@ -252,93 +527,293 @@ const App = window.App = {
   },
   viewPhoto(src) { $('#viewer-img').src = src; $('#viewer').hidden = false; },
 
+  // ---- Equipe ----
+  teamForm(t, prefix) {
+    const s = t.supervisor || {};
+    return `<div class="card"><b>Supervisor</b>
+        <label>Nome <input data-${prefix}="sup.name" value="${esc(s.name)}"></label>
+        <div class="grid2"><label>Telefone <input data-${prefix}="sup.phone" type="tel" value="${esc(s.phone)}"></label>
+        <label>CPF / Matrícula <input data-${prefix}="sup.doc" value="${esc(s.doc)}"></label></div></div>
+      ${(t.members || []).map((m, i) => `<div class="card"><div class="row" style="justify-content:space-between"><b>Membro ${i + 1}</b><button class="btn sm red" data-${prefix}-del="${i}">Remover</button></div>
+        <label>Nome <input data-${prefix}="m.${i}.name" value="${esc(m.name)}"></label>
+        <div class="grid2"><label>Função <input data-${prefix}="m.${i}.role" list="roles" value="${esc(m.role)}"></label>
+        <label>Telefone <input data-${prefix}="m.${i}.phone" type="tel" value="${esc(m.phone)}"></label></div>
+        <label>CPF / Matrícula <input data-${prefix}="m.${i}.doc" value="${esc(m.doc)}"></label></div>`).join('')}
+      <datalist id="roles"><option>Sondador</option><option>Auxiliar de sondagem</option><option>Geólogo</option><option>Técnico de mineração</option><option>Motorista</option><option>Ajudante</option></datalist>
+      <button class="btn" data-${prefix}-add="1">+ Adicionar membro</button>`;
+  },
+  bindTeam(root, t, prefix, saveFn, rerender) {
+    root.querySelectorAll(`[data-${prefix}]`).forEach(inp => inp.onchange = () => {
+      const k = inp.getAttribute('data-' + prefix).split('.');
+      if (k[0] === 'sup') { t.supervisor = t.supervisor || {}; t.supervisor[k[1]] = inp.value; } else t.members[+k[1]][k[2]] = inp.value;
+      saveFn();
+    });
+    root.querySelectorAll(`[data-${prefix}-del]`).forEach(x => x.onclick = () => { t.members.splice(+x.getAttribute(`data-${prefix}-del`), 1); saveFn(); rerender(); });
+    root.querySelector(`[data-${prefix}-add]`).onclick = () => { t.members.push({ name: '', role: '', phone: '', doc: '' }); saveFn(); rerender(); };
+  },
+  async tabEquipe() {
+    const h = this.current, b = $('#side-body');
+    b.innerHTML = `<div class="row" style="margin-bottom:6px"><button class="btn sm ghost" id="t-load">Carregar equipe padrão</button><button class="btn sm ghost" id="t-copy">Copiar de outro furo</button><button class="btn sm ghost" id="t-savedef">Salvar como padrão</button></div>` + this.teamForm(h.team, 'tm');
+    this.bindTeam(b, h.team, 'tm', () => this.save(), () => this.renderSide());
+    $('#t-load').onclick = async () => { const d = await DB.get('defaultTeam'); if (!d) return toast('Nenhuma equipe padrão salva (Ajustes)'); h.team = JSON.parse(JSON.stringify(d)); await this.save(); this.renderSide(); };
+    $('#t-savedef').onclick = async () => { await DB.set('defaultTeam', JSON.parse(JSON.stringify(h.team))); toast('Equipe padrão salva'); };
+    $('#t-copy').onclick = async () => {
+      const others = this.holes.filter(x => x.id !== h.id && x.team && (x.team.supervisor.name || x.team.members.length));
+      if (!others.length) return toast('Nenhum outro furo com equipe');
+      const n = prompt('Copiar equipe de qual furo?\n' + others.map(x => x.name).join(', '));
+      const o = others.find(x => x.name.toLowerCase() === (n || '').trim().toLowerCase()); if (!o) return;
+      h.team = JSON.parse(JSON.stringify(o.team)); await this.save(); this.renderSide();
+    };
+  },
+
+  // ---- Diário de serviço ----
+  async tabDiario() {
+    const h = this.current, b = $('#side-body'), sh = Export.serviceHours(h);
+    b.innerHTML = `<div class="stat"><div>Tempo de serviço<b>${Export.hours(sh)}</b></div><div>Profundidade<b>${h.meters.length} m</b></div></div>
+      <p class="mut">Registre cada dia de trabalho. O tempo de serviço é a soma dos dias (fim − início − paradas). Sem diário, usa Início/Término da aba Dados.</p>
+      <div id="log"></div><button class="btn" id="l-add">+ Adicionar dia</button>`;
+    const lw = $('#log');
+    h.log.forEach((d, i) => {
+      const c = document.createElement('div'); c.className = 'card';
+      c.innerHTML = `<div class="row" style="justify-content:space-between"><b>Dia ${i + 1}</b><button class="btn sm red" data-ldel>Remover</button></div>
+        <div class="grid2"><label>Data <input data-l="date" type="date" value="${d.date || ''}"></label><label>Paradas (h) <input data-l="pausa" type="number" step="0.25" min="0" value="${d.pausa || 0}"></label>
+        <label>Hora início <input data-l="hIni" type="time" value="${d.hIni || ''}"></label><label>Hora fim <input data-l="hFim" type="time" value="${d.hFim || ''}"></label>
+        <label>Profundidade de (m) <input data-l="de" type="number" step="0.1" value="${d.de ?? ''}"></label><label>até (m) <input data-l="ate" type="number" step="0.1" value="${d.ate ?? ''}"></label></div>
+        <label>Observação (chuva, quebra, troca de broca…) <input data-l="obs" value="${esc(d.obs)}"></label>`;
+      c.querySelectorAll('[data-l]').forEach(inp => inp.onchange = async () => { d[inp.dataset.l] = inp.value; await this.save(); this.renderSide(); });
+      c.querySelector('[data-ldel]').onclick = async () => { if (!confirm('Remover este dia?')) return; h.log.splice(i, 1); await this.save(); this.renderSide(); };
+      lw.appendChild(c);
+    });
+    $('#l-add').onclick = async () => {
+      const last = h.log[h.log.length - 1];
+      h.log.push({ date: new Date().toISOString().slice(0, 10), hIni: '07:00', hFim: '17:00', pausa: 1, de: last ? last.ate : 0, ate: h.meters.length, obs: '' });
+      await this.save(); this.renderSide();
+    };
+  },
+
+  // ---- Relatório ----
+  async tabRelatorio() {
+    const h = this.current, b = $('#side-body'), sh = Export.serviceHours(h), ph = await DB.photosOf(h.id), t = h.team;
+    b.innerHTML = `<div class="stat">
+        <div>Início<b>${Export.fmtDT(h.start)}</b></div><div>Término<b>${Export.fmtDT(h.end)}</b></div>
+        <div>Profundidade<b>${h.meters.length} m</b></div><div>Tempo de serviço<b>${Export.hours(sh)}</b></div>
+        <div>Diâmetro<b>${h.diameter}"</b></div><div>Fotos<b>${ph.length}</b></div></div>
+      <p class="mut">Supervisor: ${esc(t.supervisor.name) || '—'} · Equipe: ${t.members.length} pessoa(s) · Status: ${esc(h.status)}</p>
+      <div class="row"><button class="btn" id="r-pdf">📄 Relatório PDF (com fotos)</button><button class="btn ghost" id="r-pdf2">PDF sem fotos</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="r-send">📤 Enviar p/ outro celular</button><button class="btn ghost" id="r-txt">💬 Resumo WhatsApp</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn ghost" id="r-kml">KML deste furo</button><button class="btn" id="r-xlsx">📊 Planilha Excel</button><button class="btn ghost" id="r-csv">CSV</button></div>
+      <p class="mut">No celular abre o menu Compartilhar: salve em Arquivos/Drive ou envie por WhatsApp/e-mail.</p>`;
+    const pdf = async ph => { busy('Gerando relatório…'); try { const blob = await Export.reportPDF(h, ph); busy(false); await Export.share(`Relatorio_${h.name}.pdf`, blob); } catch (e) { busy(false); alert('Erro: ' + e.message); } };
+    $('#r-pdf').onclick = () => pdf(true); $('#r-pdf2').onclick = () => pdf(false);
+    $('#r-kml').onclick = () => Export.text(`${h.name}.kml`, Geo.toKML([h]), 'application/vnd.google-earth.kml+xml');
+    $('#r-send').onclick = () => this.shareHoles([h], 'Furo_' + h.name);
+    $('#r-txt').onclick = () => Export.shareText(Export.summaryText([h]));
+    $('#r-xlsx').onclick = () => this.excel([h], 'Furo_' + h.name);
+    $('#r-csv').onclick = () => Export.text(`${h.name}.csv`, Export.csvAll([h]), 'text/csv');
+  },
+
+  async excel(holes, name) {
+    busy('Gerando planilha…');
+    try { const blob = await Export.xlsx(holes); busy(false); await Export.share(name.replace(/[^\w.-]+/g, '_') + '.xlsx', blob); }
+    catch (e) { busy(false); alert('Erro: ' + e.message); }
+  },
+
   // ---------- LISTA ----------
-  renderList() {
+  async renderList() {
     const q = $('#list-search').value.toLowerCase();
     $('#hole-list').innerHTML = this.holes.filter(h => h.name.toLowerCase().includes(q)).map(h => `
-      <div class="hole-card"><div><b>${h.name}</b><small>${h.lat.toFixed(6)}, ${h.lon.toFixed(6)} · Ø ${h.diameter}" · ${h.meters.length} m · ${h.date}</small></div>
-      <button class="btn sm" data-open="${h.id}">Abrir</button></div>`).join('') || '<p style="color:var(--mut)">Nenhum furo. Crie no mapa ou importe um arquivo.</p>';
+      <div class="hole-card"><div><b>${esc(h.name)}</b> <small>${esc(h.status)} · Ø ${h.diameter}" · ${h.meters.length} m · ${Export.fmtDT(h.start)}</small><small>${h.lat.toFixed(6)}, ${h.lon.toFixed(6)}</small></div>
+      <div class="row"><button class="btn sm ghost" data-map="${h.id}">Mapa</button><button class="btn sm" data-open="${h.id}">Abrir</button></div></div>`).join('')
+      || '<p class="mut">Nenhum furo. Salve no mapa ou abra um arquivo GTM/KML/KMZ/GPX/FIT.</p>';
     document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => this.openHole(b.dataset.open));
+    document.querySelectorAll('[data-map]').forEach(b => b.onclick = () => { const h = this.holes.find(x => x.id === b.dataset.map); this.show('map'); this.map.setView([h.lat, h.lon], 18); });
+    this.renderPdfList();
+    const tr = await DB.allTracks();
+    $('#track-list').innerHTML = tr.length ? '<h3 style="padding:0 10px">Trilhas importadas</h3>' + tr.map(t => `<div class="hole-card" style="margin:0 10px 8px"><div><b>${esc(t.name)}</b><small>${t.coords.length} pontos</small></div><button class="btn sm red" data-deltr="${t.id}">Apagar</button></div>`).join('') : '';
+    document.querySelectorAll('[data-deltr]').forEach(b => b.onclick = async () => { await DB.delTrack(b.dataset.deltr); await this.drawTracks(); this.renderList(); });
   },
 
   // ---------- FOTOS ----------
   async renderPhotos() {
-    const q = $('#photo-search').value.toLowerCase();
-    const all = await DB.allPhotos();
-    const byHole = {};
-    all.forEach(p => { const h = this.holes.find(x => x.id === p.holeId); if (!h || !h.name.toLowerCase().includes(q)) return; (byHole[h.name] = byHole[h.name] || { h, ps: [] }).ps.push(p); });
+    this.freeUrls();
+    const q = $('#photo-search').value.toLowerCase(), all = await DB.allPhotos(), by = {};
+    all.forEach(p => { const h = this.holes.find(x => x.id === p.holeId); if (!h || !h.name.toLowerCase().includes(q)) return; (by[h.name] = by[h.name] || { h, ps: [] }).ps.push(p); });
     const g = $('#photo-grid'); g.innerHTML = '';
-    Object.keys(byHole).sort((a, b) => a.localeCompare(b, 'pt', { numeric: true })).forEach(n => {
-      const { h, ps } = byHole[n];
-      g.insertAdjacentHTML('beforeend', `<div class="ph-group">${n} (${ps.length})</div>`);
+    Object.keys(by).sort((a, b) => a.localeCompare(b, 'pt', { numeric: true })).forEach(n => {
+      const { h, ps } = by[n];
+      g.insertAdjacentHTML('beforeend', `<div class="ph-group">${esc(n)} (${ps.length})</div>`);
       ps.sort((a, b) => a.meter - b.meter).forEach(p => {
         const d = document.createElement('div'); d.className = 'ph';
-        d.innerHTML = `<img src="${URL.createObjectURL(p.blob)}"><div>${n} · ${p.meter}–${p.meter + 1} m</div>`;
+        const lab = p.meter < 0 ? 'Tela do GPS' : `${p.meter}–${p.meter + 1} m${p.ai ? ' · ' + p.ai.material : ''}`;
+        d.innerHTML = `<img src="${this.url(p.blob)}"><div>${esc(n)} · ${esc(lab)}</div>`;
         d.querySelector('img').onclick = () => this.viewPhoto(d.querySelector('img').src);
-        d.querySelector('div').onclick = () => this.openHole(h.id, p.meter);
+        d.querySelector('div').onclick = () => this.openHole(h.id, p.meter >= 0 ? p.meter : null);
         g.appendChild(d);
       });
     });
-    if (!g.children.length) g.innerHTML = '<p style="color:var(--mut)">Nenhuma foto encontrada.</p>';
+    if (!g.children.length) g.innerHTML = '<p class="mut">Nenhuma foto encontrada.</p>';
   },
 
-  // ---------- IMPORT / EXPORT ----------
-  async importFile(f) {
+  // ---------- IMPORTAR ----------
+  // ---------- COMPARTILHAR ENTRE CELULARES ----------
+  async shareHoles(holes, label) {
+    if (!holes.length) return toast('Nenhum furo para enviar');
+    const withPh = confirm(`Enviar ${holes.length} furo(s) para outro celular.\n\nIncluir as fotos?\nOK = com fotos (arquivo maior)\nCancelar = sem fotos`);
+    busy('Preparando arquivo…');
+    try { const blob = await Export.packHoles(holes, withPh); busy(false); await Export.share(`${label.replace(/[^\w.-]+/g, '_')}.furos`, blob); }
+    catch (e) { busy(false); alert('Erro: ' + e.message); }
+  },
+  async importPackage(f) {
+    busy('Recebendo furos…');
     try {
-      const pts = await Geo.importFile(f);
-      if (!pts.length) return toast('Nenhum ponto encontrado no arquivo');
-      for (const p of pts) await DB.putHole(this.makeHole(p));
-      this._fitted = false; await this.reload(); this.renderList();
-      toast(`${pts.length} furo(s) importado(s)`); this.show('map'); this.fitAll();
-    } catch (e) { alert('Erro ao importar: ' + e.message); }
+      const zip = await JSZip.loadAsync(f), d = JSON.parse(await zip.file('furos.json').async('string'));
+      if (d.tipo !== 'furos-pacote') throw new Error('arquivo não é um pacote de furos');
+      busy(false);
+      if (!confirm(`Receber ${d.holes.length} furo(s) e ${d.photos.length} foto(s)?\nFuros que já existem só serão atualizados se a versão recebida for mais nova.`)) return;
+      busy('Salvando…'); let novos = 0, atual = 0, ign = 0;
+      for (const h of d.holes) {
+        const ex = await DB.getHole(h.id);
+        if (!ex) { await DB.putHole(h); novos++; } else if ((h.updated || 0) >= (ex.updated || 0)) { await DB.putHole(h); atual++; } else ign++;
+      }
+      for (const p of d.photos) { const zf = zip.file(p.file); if (!zf) continue; const { file, ...meta } = p; await DB.putPhoto({ ...meta, blob: new Blob([await zf.async('arraybuffer')], { type: 'image/jpeg' }) }); }
+      this._fitted = false; await this.reload(); busy(false);
+      alert(`Recebido: ${novos} novo(s), ${atual} atualizado(s)${ign ? ', ' + ign + ' ignorado(s) (versão do celular é mais nova)' : ''}.`);
+      this.show('map'); this.fitAll();
+    } catch (e) { busy(false); alert('Erro ao receber: ' + e.message); }
   },
-  download(name, text, type) {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+
+  async importFile(f) {
+    if (/\.(furos|zip)$/i.test(f.name)) return this.importPackage(f);
+    busy('Lendo ' + f.name + '…');
+    try {
+      const { points, tracks } = await Geo.importFile(f); busy(false);
+      if (!points.length && !tracks.length) return toast('Nenhum ponto encontrado no arquivo');
+      if (!confirm(`${f.name}\n\n${points.length} ponto(s) serão salvos como furos` + (tracks.length ? ` e ${tracks.length} trilha(s) aparecerão no mapa` : '') + '.\n\nContinuar?')) return;
+      for (const p of points) {
+        const ex = this.holes.find(x => x.name.toLowerCase() === String(p.name).toLowerCase());
+        if (ex) { const h = this.migrate(await DB.getHole(ex.id)); this.setLoc(h, 'plan', p.lat, p.lon); await DB.putHole(h); }  // atualiza planejada
+        else await DB.putHole(this.makeHole(p, 'plan'));
+      }
+      for (const t of tracks) await DB.putTrack({ id: uid(), name: t.name, coords: t.coords });
+      this._fitted = false; await this.reload(); await this.drawTracks();
+      toast(`${points.length} furo(s) e ${tracks.length} trilha(s) importados`); this.show('map');
+      const all = [...points.map(p => [p.lat, p.lon]), ...tracks.flatMap(t => t.coords)];
+      if (all.length) this.map.fitBounds(L.latLngBounds(all).pad(0.2), { maxZoom: 17 });
+    } catch (e) { busy(false); alert('Erro ao abrir: ' + e.message); }
   },
-  async backup() {
-    const photos = await DB.allPhotos();
-    const ph = await Promise.all(photos.map(async p => ({ ...p, blob: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(p.blob); }) })));
-    this.download(`furos_backup_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ holes: this.holes, photos: ph }), 'application/json');
+
+  // ---------- FOTO DA TELA DO GPS ----------
+  async gpsPhoto(file) {
+    const blob = await this.shrink(file, 2000);
+    busy(navigator.onLine ? 'IA lendo a tela do GPS…' : 'Lendo a tela do GPS (offline)…');
+    try {
+      const r = await AI.readGpsScreen(blob); busy(false);
+      const ok = r.lat != null && r.lon != null;
+      const info = ok ? `Lido por ${r.source}. Confira os dados antes de salvar.` + (r.extra ? ' ' + r.extra : '')
+        : `Não consegui achar a coordenada (${r.source}). Digite manualmente.` + (r.extra ? ' Texto lido: ' + r.extra : '');
+      await this.createHole({ name: r.name, lat: r.lat, lon: r.lon, alt: r.alt }, info + ' (coordenada EXECUTADA)', blob, r.date ? 'Data no GPS: ' + r.date : '', 'exec');
+    } catch (e) { busy(false); alert('Erro ao ler a foto: ' + e.message); }
   },
-  async restore(f) {
-    const d = JSON.parse(await f.text());
-    for (const h of d.holes || []) await DB.putHole(h);
-    for (const p of d.photos || []) await DB.putPhoto({ ...p, blob: await (await fetch(p.blob)).blob() });
-    await this.reload(); this.renderList(); toast('Backup restaurado');
+
+  // ---------- MAPA OFFLINE ----------
+  async downloadArea() {
+    const b = this.map.getBounds(), z0 = this.map.getZoom();
+    if (z0 < 12) return toast('Aproxime mais o mapa (zoom maior) antes de baixar');
+    const layer = this.layers[this.layerOrder[this.layerIdx]], urls = [];
+    const lon2x = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z);
+    const lat2y = (lat, z) => Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
+    const add = (z, tpl) => { for (let x = lon2x(b.getWest(), z); x <= lon2x(b.getEast(), z); x++) for (let y = lat2y(b.getNorth(), z); y <= lat2y(b.getSouth(), z); y++) urls.push(tpl(z, x, y)); };
+    const maxZ = Math.min(z0 + 3, layer.options.maxNativeZoom);
+    for (let z = Math.max(10, z0 - 2); z <= maxZ; z++) add(z, (z, x, y) => layer.getTileUrl({ x, y, z }));
+    for (let z = 12; z <= 15; z++) add(z, (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`); // relevo p/ 3D
+    if (urls.length > 4000) return toast(`Área grande demais (${urls.length} partes). Aproxime o mapa.`);
+    if (!confirm(`Baixar ${urls.length} partes de mapa e relevo desta área para usar sem internet?`)) return;
+    let done = 0, fail = 0;
+    const worker = async () => { while (urls.length) { const u = urls.pop(); try { await cachedBlob(u); } catch { fail++; } done++; if (done % 10 === 0) busy(`Baixando mapa offline… ${done}`); } };
+    busy('Baixando mapa offline…'); await Promise.all([1, 2, 3, 4, 5, 6].map(worker)); busy(false);
+    toast(`Mapa offline salvo (${done - fail} partes${fail ? ', ' + fail + ' falharam' : ''})`, 4000);
+  },
+
+  // ---------- AJUSTES ----------
+  async renderSettings() {
+    $('#set-key').value = (await DB.get('apiKey')) || ''; $('#set-model').value = (await DB.get('aiModel')) || 'claude-sonnet-5-5';
+    $('#set-auto').checked = (await DB.get('aiAuto')) !== false; $('#set-avg').value = this.cfg.avg; $('#set-maxacc').value = this.cfg.maxAcc;
+    $('#tile-count').textContent = `(${await DB.countTiles()} partes guardadas)`;
+    const t = (await DB.get('defaultTeam')) || { supervisor: { name: '', phone: '', doc: '' }, members: [] };
+    const box = $('#default-team'); box.innerHTML = this.teamForm(t, 'dt');
+    this.bindTeam(box, t, 'dt', () => DB.set('defaultTeam', t), () => this.renderSettings());
   },
 
   bindUI() {
     $('#side-close').onclick = () => this.closeSide();
     $('#viewer-close').onclick = () => $('#viewer').hidden = true;
-    $('#btn-gps').onclick = () => this.gps ? this.map.setView([this.gps.latitude, this.gps.longitude], 18) : toast('Aguardando GPS…');
-    $('#btn-add-gps').onclick = () => this.gps ? this.newHole({ lat: this.gps.latitude, lon: this.gps.longitude, alt: this.gps.altitude != null ? +this.gps.altitude.toFixed(1) : null }) : toast('Aguardando sinal de GPS…');
+    $('#btn-gps').onclick = () => this.gps ? this.map.setView([this.gps.lat, this.gps.lon], 18) : toast('Aguardando GPS…');
+    $('#btn-add-gps').onclick = async () => {
+      if (!this.gps) return toast('Aguardando sinal de GPS…');
+      try { const p = await this.gpsAverage(); this.createHole(p, `Posição GPS (coordenada EXECUTADA): média de ${p.n} leituras, precisão ±${Math.round(p.acc)} m`, null, '', 'exec'); } catch (e) { toast(e.message); }
+    };
     $('#btn-add-tap').onclick = e => { this.tapMode = !this.tapMode; e.target.classList.toggle('on', this.tapMode); if (this.tapMode) toast('Toque no mapa onde fica o furo'); };
+    $('#btn-add-coord').onclick = () => this.createHole({}, 'Digite as coordenadas PLANEJADAS do furo');
     $('#btn-layer').onclick = () => {
-      this.layers[this.layerOrder[this.layerIdx]].remove();
-      this.layerIdx = (this.layerIdx + 1) % 3; this.layers[this.layerOrder[this.layerIdx]].addTo(this.map);
-      toast({ sat: 'Satélite', topo: 'Topográfico', osm: 'Ruas' }[this.layerOrder[this.layerIdx]], 1200);
+      this.layers[this.layerOrder[this.layerIdx]].remove(); this.layerIdx = (this.layerIdx + 1) % 3;
+      this.layers[this.layerOrder[this.layerIdx]].addTo(this.map); toast({ sat: 'Satélite', topo: 'Topográfico', osm: 'Ruas' }[this.layerOrder[this.layerIdx]], 1200);
     };
-    $('#btn-add-coord').onclick = () => $('#dlg-coord').showModal();
+    $('#btn-offline').onclick = () => this.downloadArea();
+    $('#btn-contour').onclick = e => { this.showContours = !this.showContours; e.currentTarget.classList.toggle('on', this.showContours); this.drawContours(); };
+    this.map.on('moveend', () => { if (this.showContours) { clearTimeout(this._cT); this._cT = setTimeout(() => this.drawContours(), 400); } });
+    this.map.on('click', () => this.hideInfo());
+    [['plan', '#btn-f-plan'], ['exec', '#btn-f-exec'], ['canc', '#btn-f-canc']].forEach(([k, id]) => {
+      $(id).classList.toggle('on', this.filt[k]);
+      $(id).onclick = e => { this.filt[k] = !this.filt[k]; e.currentTarget.classList.toggle('on', this.filt[k]); DB.set('filters', this.filt); this.drawMarkers(); window.Viewer3D && Viewer3D.refreshHole(); };
+    });
+    $('#move-ok').onclick = () => this.endMove(true); $('#move-cancel').onclick = () => this.endMove(false);
     $('#coord-sys').onchange = e => { $('#coord-geo').hidden = e.target.value !== 'geo'; $('#coord-utm').hidden = e.target.value !== 'utm'; };
-    $('#form-coord').onsubmit = ev => {
-      if (ev.submitter && ev.submitter.value !== 'ok') return;
-      const f = Object.fromEntries(new FormData(ev.target));
-      let p;
-      if (f.sys === 'utm') p = Geo.utmToLatLon(+f.e, +f.n, +f.zone, f.hem === 'S');
-      else p = { lat: +f.lat, lon: +f.lon };
-      if (isNaN(p.lat) || isNaN(p.lon) || Math.abs(p.lat) > 90) { ev.preventDefault(); return toast('Coordenada inválida'); }
-      this.newHole({ ...p, name: f.name, alt: f.alt ? +f.alt : null });
-      this.map.setView([p.lat, p.lon], 17); ev.target.reset();
-    };
     $('#list-search').oninput = () => this.renderList();
     $('#photo-search').oninput = () => this.renderPhotos();
-    $('#file-import').onchange = e => { e.target.files[0] && this.importFile(e.target.files[0]); e.target.value = ''; };
-    $('#file-import-map').onchange = e => { e.target.files[0] && this.importFile(e.target.files[0]); e.target.value = ''; };
-    $('#file-restore').onchange = e => { e.target.files[0] && this.restore(e.target.files[0]); e.target.value = ''; };
-    $('#btn-export-kml').onclick = () => this.download('furos.kml', Geo.toKML(this.holes), 'application/vnd.google-earth.kml+xml');
-    $('#btn-export-gpx').onclick = () => this.download('furos.gpx', Geo.toGPX(this.holes), 'application/gpx+xml');
+    const onFile = (id, fn) => $(id).onchange = e => { const f = e.target.files[0]; e.target.value = ''; f && fn(f); };
+    onFile('#file-import', f => this.importFile(f)); onFile('#file-import-map', f => this.importFile(f));
+    onFile('#file-gpsphoto', f => this.gpsPhoto(f)); onFile('#file-geopdf', f => this.importPdf(f)); onFile('#file-restore', f => this.restore(f));
+    $('#btn-export-kml').onclick = () => Export.text('furos.kml', Geo.toKML(this.holes), 'application/vnd.google-earth.kml+xml');
+    $('#btn-export-gpx').onclick = () => Export.text('furos.gpx', Geo.toGPX(this.holes), 'application/gpx+xml');
+    $('#btn-send-all').onclick = () => { const q = $('#list-search').value.toLowerCase(); this.shareHoles(this.holes.filter(h => h.name.toLowerCase().includes(q)), q ? 'Furos_' + q : 'Furos'); };
+    $('#btn-send-txt').onclick = () => { const q = $('#list-search').value.toLowerCase(); Export.shareText(Export.summaryText(this.holes.filter(h => h.name.toLowerCase().includes(q)))); };
+    $('#btn-export-xlsx').onclick = () => this.excel(this.holes, 'Furos_de_Pesquisa');
+    $('#btn-export-csv').onclick = () => Export.text('furos.csv', Export.csvAll(this.holes), 'text/csv');
     $('#btn-backup').onclick = () => this.backup();
+    $('#set-key').onchange = e => DB.set('apiKey', e.target.value.trim());
+    $('#set-model').onchange = e => DB.set('aiModel', e.target.value);
+    $('#set-auto').onchange = e => DB.set('aiAuto', e.target.checked);
+    $('#set-avg').onchange = e => { this.cfg.avg = Math.max(3, +e.target.value || 15); DB.set('gpsAvg', this.cfg.avg); };
+    $('#set-maxacc').onchange = e => { this.cfg.maxAcc = Math.max(5, +e.target.value || 30); DB.set('gpsMaxAcc', this.cfg.maxAcc); };
+    $('#btn-clear-tiles').onclick = async () => { if (confirm('Apagar todos os mapas guardados?')) { await DB.clearTiles(); this.renderSettings(); } };
+    $('#btn-test-ai').onclick = async () => {
+      $('#ai-test').textContent = 'testando…';
+      try {
+        const key = await AI.key(); if (!key) throw new Error('sem chave');
+        const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json', 'anthropic-dangerous-direct-browser-access': 'true' },
+          body: JSON.stringify({ model: await AI.model(), max_tokens: 10, messages: [{ role: 'user', content: 'Responda OK' }] }) });
+        const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : r.status);
+        $('#ai-test').textContent = '✅ IA funcionando';
+      } catch (e) { $('#ai-test').textContent = '❌ ' + e.message; }
+    };
+  },
+  async backup() {
+    busy('Preparando backup…');
+    const photos = await DB.allPhotos();
+    const ph = await Promise.all(photos.map(async p => ({ ...p, blob: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(p.blob); }) })));
+    const data = JSON.stringify({ v: 2, holes: this.holes, photos: ph, tracks: await DB.allTracks(), defaultTeam: await DB.get('defaultTeam') });
+    busy(false); await Export.share(`furos_backup_${new Date().toISOString().slice(0, 10)}.json`, new Blob([data], { type: 'application/json' }));
+  },
+  async restore(f) {
+    busy('Restaurando…');
+    try {
+      const d = JSON.parse(await f.text());
+      for (const h of d.holes || []) await DB.putHole(h);
+      for (const p of d.photos || []) await DB.putPhoto({ ...p, blob: await (await fetch(p.blob)).blob() });
+      for (const t of d.tracks || []) await DB.putTrack(t);
+      if (d.defaultTeam) await DB.set('defaultTeam', d.defaultTeam);
+      this._fitted = false; await this.reload(); await this.drawTracks(); busy(false); toast('Backup restaurado');
+    } catch (e) { busy(false); alert('Backup inválido: ' + e.message); }
   }
 };
-
 window.addEventListener('DOMContentLoaded', () => App.init());
