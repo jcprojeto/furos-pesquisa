@@ -34,7 +34,9 @@ const App = window.App = {
     await this.reload(); await this.drawTracks(); await this.drawPdfMaps();
     this.initGPS();
     this.bindUI();
-    this.updateNet(); addEventListener('online', () => this.updateNet()); addEventListener('offline', () => this.updateNet());
+    setTimeout(() => AI.warmup && AI.warmup(), 4000);
+    setTimeout(() => this.autoOffline(), 6000);
+    this.updateNet(); addEventListener('online', () => { this.updateNet(); this.autoOffline(); }); addEventListener('offline', () => this.updateNet());
   },
   updateNet() {
     const on = navigator.onLine, n = $('#net'); n.textContent = on ? 'online' : 'offline'; n.className = 'net ' + (on ? 'on' : 'off');
@@ -52,7 +54,7 @@ const App = window.App = {
   },
   show(v) {
     $('#view-title').textContent = { map: 'Mapa', list: 'Furos', photos: 'Fotos', '3d': '3D', settings: 'Ajustes' }[v];
-    this.toggleNav(false);
+    this.toggleNav(false); this.hideInfo();
     document.querySelectorAll('#sidenav button[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === v));
     document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
     if (v === 'map') setTimeout(() => this.map.invalidateSize(), 50);
@@ -265,7 +267,7 @@ const App = window.App = {
     await DB.putHole(h);
     if (imgBlob) await DB.putPhoto({ id: uid(), holeId: h.id, meter: -1, name: 'tela-gps.jpg', date: Date.now(), blob: imgBlob });
     await this.reload(); this.map.setView([h.lat, h.lon], Math.max(this.map.getZoom(), 17));
-    toast('Furo salvo: ' + h.name); this.openHole(h.id);
+    toast('Furo salvo: ' + h.name); this.openHole(h.id); this.autoOfflineSoon();
     return h;
   },
   async save() {
@@ -313,7 +315,7 @@ const App = window.App = {
     $('#ic-x').onclick = () => this.hideInfo();
     $('#ic-open').onclick = () => { this.hideInfo(); this.openHole(h.id, meter); };
   },
-  hideInfo() { $('#info-card').hidden = true; },
+  hideInfo() { const c = $('#info-card'); c.hidden = true; c.classList.remove('in3d'); },
 
   // ---------- CURVAS DE NÍVEL NO MAPA ----------
   async drawContours() {
@@ -531,14 +533,10 @@ const App = window.App = {
   teamForm(t, prefix) {
     const s = t.supervisor || {};
     return `<div class="card"><b>Supervisor</b>
-        <label>Nome <input data-${prefix}="sup.name" value="${esc(s.name)}"></label>
-        <div class="grid2"><label>Telefone <input data-${prefix}="sup.phone" type="tel" value="${esc(s.phone)}"></label>
-        <label>CPF / Matrícula <input data-${prefix}="sup.doc" value="${esc(s.doc)}"></label></div></div>
+        <label>Nome <input data-${prefix}="sup.name" value="${esc(s.name)}"></label></div>
       ${(t.members || []).map((m, i) => `<div class="card"><div class="row" style="justify-content:space-between"><b>Membro ${i + 1}</b><button class="btn sm red" data-${prefix}-del="${i}">Remover</button></div>
-        <label>Nome <input data-${prefix}="m.${i}.name" value="${esc(m.name)}"></label>
-        <div class="grid2"><label>Função <input data-${prefix}="m.${i}.role" list="roles" value="${esc(m.role)}"></label>
-        <label>Telefone <input data-${prefix}="m.${i}.phone" type="tel" value="${esc(m.phone)}"></label></div>
-        <label>CPF / Matrícula <input data-${prefix}="m.${i}.doc" value="${esc(m.doc)}"></label></div>`).join('')}
+        <div class="grid2"><label>Nome <input data-${prefix}="m.${i}.name" value="${esc(m.name)}"></label>
+        <label>Função <input data-${prefix}="m.${i}.role" list="roles" value="${esc(m.role)}"></label></div></div>`).join('')}
       <datalist id="roles"><option>Sondador</option><option>Auxiliar de sondagem</option><option>Geólogo</option><option>Técnico de mineração</option><option>Motorista</option><option>Ajudante</option></datalist>
       <button class="btn" data-${prefix}-add="1">+ Adicionar membro</button>`;
   },
@@ -549,7 +547,7 @@ const App = window.App = {
       saveFn();
     });
     root.querySelectorAll(`[data-${prefix}-del]`).forEach(x => x.onclick = () => { t.members.splice(+x.getAttribute(`data-${prefix}-del`), 1); saveFn(); rerender(); });
-    root.querySelector(`[data-${prefix}-add]`).onclick = () => { t.members.push({ name: '', role: '', phone: '', doc: '' }); saveFn(); rerender(); };
+    root.querySelector(`[data-${prefix}-add]`).onclick = () => { t.members.push({ name: '', role: '' }); saveFn(); rerender(); };
   },
   async tabEquipe() {
     const h = this.current, b = $('#side-body');
@@ -696,7 +694,7 @@ const App = window.App = {
       }
       for (const t of tracks) await DB.putTrack({ id: uid(), name: t.name, coords: t.coords });
       this._fitted = false; await this.reload(); await this.drawTracks();
-      toast(`${points.length} furo(s) e ${tracks.length} trilha(s) importados`); this.show('map');
+      toast(`${points.length} furo(s) e ${tracks.length} trilha(s) importados`); this.show('map'); this.autoOfflineSoon();
       const all = [...points.map(p => [p.lat, p.lon]), ...tracks.flatMap(t => t.coords)];
       if (all.length) this.map.fitBounds(L.latLngBounds(all).pad(0.2), { maxZoom: 17 });
     } catch (e) { busy(false); alert('Erro ao abrir: ' + e.message); }
@@ -704,16 +702,60 @@ const App = window.App = {
 
   // ---------- FOTO DA TELA DO GPS ----------
   async gpsPhoto(file) {
-    const blob = await this.shrink(file, 2000);
-    busy(navigator.onLine ? 'IA lendo a tela do GPS…' : 'Lendo a tela do GPS (offline)…');
-    try {
-      const r = await AI.readGpsScreen(blob); busy(false);
-      const ok = r.lat != null && r.lon != null;
-      const info = ok ? `Lido por ${r.source}. Confira os dados antes de salvar.` + (r.extra ? ' ' + r.extra : '')
-        : `Não consegui achar a coordenada (${r.source}). Digite manualmente.` + (r.extra ? ' Texto lido: ' + r.extra : '');
-      await this.createHole({ name: r.name, lat: r.lat, lon: r.lon, alt: r.alt }, info + ' (coordenada EXECUTADA)', blob, r.date ? 'Data no GPS: ' + r.date : '', 'exec');
-    } catch (e) { busy(false); alert('Erro ao ler a foto: ' + e.message); }
+    const blob = await this.shrink(file, 1600);
+    busy(navigator.onLine && await AI.key() ? 'IA lendo a tela do GPS…' : 'Lendo a tela do GPS…');
+    let r;
+    try { r = await Promise.race([AI.readGpsScreen(blob), new Promise((_, rej) => setTimeout(() => rej(new Error('tempo')), 35000))]); }
+    catch (e) { r = { source: 'leitura', extra: e.message === 'tempo' ? 'a leitura demorou demais' : e.message }; }
+    busy(false);
+    const ok = r.lat != null && r.lon != null && Math.abs(r.lat) <= 90 && Math.abs(r.lon) <= 180;
+    if (!ok) return this.createHole({ name: r.name, alt: r.alt }, `Não consegui achar a coordenada na foto (${r.source}). Digite manualmente.` + (r.extra ? ' Lido: ' + r.extra : ''), blob, '', 'exec');
+    // cadastro direto, sem perguntas (pode editar depois)
+    const name = (r.name || '').trim() || this.nextName();
+    const same = this.holes.find(x => x.name.toLowerCase() === name.toLowerCase());
+    let h;
+    if (same) { h = this.migrate(await DB.getHole(same.id)); this.setLoc(h, 'exec', r.lat, r.lon); if (r.alt != null) h.alt = r.alt; if (!h.start) h.start = nowLocal(); h.updated = Date.now(); await DB.putHole(h); }
+    else { h = this.makeHole({ name, lat: r.lat, lon: r.lon, alt: r.alt ?? null, notes: r.date ? 'Data no GPS: ' + r.date : '' }, 'exec'); await DB.putHole(h); }
+    await DB.putPhoto({ id: uid(), holeId: h.id, meter: -1, name: 'tela-gps.jpg', date: Date.now(), blob });
+    await this.reload(); this.show('map'); this.map.setView([h.lat, h.lon], Math.max(this.map.getZoom(), 17));
+    this.showInfo(h); toast(`✅ ${h.name} cadastrado (${r.source})${same ? ' · executada registrada' : ''}`, 4000);
+    this.autoOffline();
   },
+
+  // ---------- MAPA OFFLINE AUTOMÁTICO ----------
+  async autoOffline() {
+    if (this._offBusy || !navigator.onLine || (await DB.get('autoOffline')) === false) return;
+    clearTimeout(this._offT);
+    this._offBusy = true;
+    try {
+      const km = (await DB.get('offlineKm')) || 2, pts = this.holes.map(h => [h.lat, h.lon]);
+      if (this.gps) pts.push([this.gps.lat, this.gps.lon]);
+      if (!pts.length) return;
+      const sat = this.layers.sat, set = new Set();
+      const lon2x = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z);
+      const lat2y = (lat, z) => Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
+      const area = (la, lo, rkm, z, tpl) => {
+        const dla = rkm / 111.32, dlo = rkm / (111.32 * Math.cos(la * Math.PI / 180));
+        for (let x = lon2x(lo - dlo, z); x <= lon2x(lo + dlo, z); x++) for (let y = lat2y(la + dla, z); y <= lat2y(la - dla, z); y++) set.add(tpl(z, x, y));
+      };
+      for (const [la, lo] of pts) {
+        for (let z = 12; z <= 16; z++) area(la, lo, km, z, (z, x, y) => sat.getTileUrl({ x, y, z }));
+        area(la, lo, Math.min(km, 0.8), 17, (z, x, y) => sat.getTileUrl({ x, y, z }));
+        area(la, lo, Math.min(km, 0.4), 18, (z, x, y) => sat.getTileUrl({ x, y, z }));
+        for (let z = 12; z <= 15; z++) area(la, lo, km, z, (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`);
+        if (set.size > 12000) break;
+      }
+      const urls = [...set], badge = $('#dl-badge'); let done = 0, got = 0;
+      const todo = [];
+      for (const u of urls) if (!(await DB.getTile(u))) todo.push(u);
+      if (!todo.length) return;
+      badge.hidden = false;
+      const worker = async () => { while (todo.length && navigator.onLine) { const u = todo.pop(); try { await cachedBlob(u); got++; } catch { } done++; if (done % 5 === 0) badge.textContent = `⬇ mapa ${Math.round(done / (done + todo.length) * 100)}%`; } };
+      await Promise.all([1, 2, 3, 4].map(worker));
+      badge.hidden = true; if (got) toast(`Mapa offline atualizado (${got} partes novas)`, 2500);
+    } finally { this._offBusy = false; }
+  },
+  autoOfflineSoon() { clearTimeout(this._offT); this._offT = setTimeout(() => this.autoOffline(), 8000); },
 
   // ---------- MAPA OFFLINE ----------
   async downloadArea() {
@@ -738,6 +780,7 @@ const App = window.App = {
   async renderSettings() {
     $('#set-key').value = (await DB.get('apiKey')) || ''; $('#set-model').value = (await DB.get('aiModel')) || 'claude-sonnet-5-5';
     $('#set-auto').checked = (await DB.get('aiAuto')) !== false; $('#set-avg').value = this.cfg.avg; $('#set-maxacc').value = this.cfg.maxAcc;
+    $('#set-autooff').checked = (await DB.get('autoOffline')) !== false; $('#set-offkm').value = (await DB.get('offlineKm')) || 2;
     $('#tile-count').textContent = `(${await DB.countTiles()} partes guardadas)`;
     const t = (await DB.get('defaultTeam')) || { supervisor: { name: '', phone: '', doc: '' }, members: [] };
     const box = $('#default-team'); box.innerHTML = this.teamForm(t, 'dt');
@@ -753,7 +796,6 @@ const App = window.App = {
       try { const p = await this.gpsAverage(); this.createHole(p, `Posição GPS (coordenada EXECUTADA): média de ${p.n} leituras, precisão ±${Math.round(p.acc)} m`, null, '', 'exec'); } catch (e) { toast(e.message); }
     };
     $('#btn-add-tap').onclick = e => { this.tapMode = !this.tapMode; e.target.classList.toggle('on', this.tapMode); if (this.tapMode) toast('Toque no mapa onde fica o furo'); };
-    $('#btn-add-coord').onclick = () => this.createHole({}, 'Digite as coordenadas PLANEJADAS do furo');
     $('#btn-layer').onclick = () => {
       this.layers[this.layerOrder[this.layerIdx]].remove(); this.layerIdx = (this.layerIdx + 1) % 3;
       this.layers[this.layerOrder[this.layerIdx]].addTo(this.map); toast({ sat: 'Satélite', topo: 'Topográfico', osm: 'Ruas' }[this.layerOrder[this.layerIdx]], 1200);
@@ -772,7 +814,7 @@ const App = window.App = {
     $('#photo-search').oninput = () => this.renderPhotos();
     const onFile = (id, fn) => $(id).onchange = e => { const f = e.target.files[0]; e.target.value = ''; f && fn(f); };
     onFile('#file-import', f => this.importFile(f)); onFile('#file-import-map', f => this.importFile(f));
-    onFile('#file-gpsphoto', f => this.gpsPhoto(f)); onFile('#file-geopdf', f => this.importPdf(f)); onFile('#file-restore', f => this.restore(f));
+    onFile('#file-gpsphoto', f => this.gpsPhoto(f)); onFile('#file-gpsphoto-cam', f => this.gpsPhoto(f)); onFile('#file-geopdf', f => this.importPdf(f)); onFile('#file-restore', f => this.restore(f));
     $('#btn-export-kml').onclick = () => Export.text('furos.kml', Geo.toKML(this.holes), 'application/vnd.google-earth.kml+xml');
     $('#btn-export-gpx').onclick = () => Export.text('furos.gpx', Geo.toGPX(this.holes), 'application/gpx+xml');
     $('#btn-send-all').onclick = () => { const q = $('#list-search').value.toLowerCase(); this.shareHoles(this.holes.filter(h => h.name.toLowerCase().includes(q)), q ? 'Furos_' + q : 'Furos'); };
@@ -785,6 +827,8 @@ const App = window.App = {
     $('#set-auto').onchange = e => DB.set('aiAuto', e.target.checked);
     $('#set-avg').onchange = e => { this.cfg.avg = Math.max(3, +e.target.value || 15); DB.set('gpsAvg', this.cfg.avg); };
     $('#set-maxacc').onchange = e => { this.cfg.maxAcc = Math.max(5, +e.target.value || 30); DB.set('gpsMaxAcc', this.cfg.maxAcc); };
+    $('#set-autooff').onchange = e => { DB.set('autoOffline', e.target.checked); if (e.target.checked) this.autoOffline(); };
+    $('#set-offkm').onchange = e => DB.set('offlineKm', Math.max(0.5, Math.min(10, +e.target.value || 2)));
     $('#btn-clear-tiles').onclick = async () => { if (confirm('Apagar todos os mapas guardados?')) { await DB.clearTiles(); this.renderSettings(); } };
     $('#btn-test-ai').onclick = async () => {
       $('#ai-test').textContent = 'testando…';

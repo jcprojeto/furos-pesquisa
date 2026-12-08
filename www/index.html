@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>JC PROJETO — Pesquisa Mineral</title>
+<title>BBX — Pesquisa Mineral</title>
 <link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="lib/leaflet.css">
 <link rel="stylesheet" href="style.css">
@@ -11,10 +11,10 @@
 <body>
 <header id="topbar">
   <button id="menu-btn" class="menu-btn" title="Menu">☰</button>
-  <div class="brand"><img src="img/logo.png" class="logo" alt=""><span class="bname">JC PROJETO</span><span class="vt">· <span id="view-title">Mapa</span></span> <span id="net" class="net"></span></div>
+  <div class="brand"><img src="img/logo.png" class="logo" alt=""><span class="bname">BBX</span><span class="vt">· <span id="view-title">Mapa</span></span> <span id="net" class="net"></span><span id="dl-badge" class="net on" hidden></span></div>
 </header>
 <nav id="sidenav" class="sidenav">
-  <div class="nav-head"><img src="img/logo.png" alt=""><div><b>JC PROJETO</b><small>Pesquisa Mineral<br>Furo de Trado</small></div></div>
+  <div class="nav-head"><img src="img/logo.png" alt=""><div><b>BBX</b><small>BBX Minerals<br>Pesquisa Mineral</small></div></div>
   <button data-view="map" class="active"><i>🗺</i>Mapa</button>
   <button data-view="list"><i>📋</i>Furos</button>
   <button data-view="photos"><i>🖼</i>Fotos</button>
@@ -29,11 +29,11 @@
   <section id="view-map" class="view active">
     <div id="map"></div>
     <div class="map-tools">
-      <button id="btn-gps" title="Centralizar na minha posição">📍</button>
-      <button id="btn-add-gps" title="Salvar furo na posição GPS (média)">＋GPS</button>
-      <button id="btn-add-coord" title="Salvar furo digitando coordenada">＋XY</button>
-      <button id="btn-add-tap" title="Toque no mapa para salvar">＋Toque</button>
-      <label class="tool hl" title="Ler foto da tela do GPS">📷 Tela GPS<input id="file-gpsphoto" type="file" accept="image/*" hidden></label>
+      <button id="btn-gps" title="Centralizar na minha posição">⌖ Onde estou</button>
+      <button id="btn-add-tap" title="Toque no mapa para criar um novo furo">📍 Novo furo</button>
+      <button id="btn-add-gps" title="Cadastrar furo no local atual (GPS)">🎯 Local atual</button>
+      <label class="tool hl" title="Tirar foto da tela do GPS e cadastrar o furo">📷 Foto tela GPS<input id="file-gpsphoto-cam" type="file" accept="image/*" capture="environment" hidden></label>
+      <label class="tool" title="Escolher foto da tela do GPS na galeria">🖼 Tela GPS (galeria)<input id="file-gpsphoto" type="file" accept="image/*" hidden></label>
       <label class="tool hl" title="Abrir GTM, KML, KMZ, GPX, FIT">📂 Abrir<input id="file-import-map" type="file" accept="*/*" hidden></label>
       <label class="tool hl" title="Abrir mapa em PDF georreferenciado (GeoPDF)">🗺 Mapa PDF<input id="file-geopdf" type="file" accept="application/pdf,*/*" hidden></label>
       <button id="btn-layer" title="Trocar mapa base">🛰</button>
@@ -75,10 +75,10 @@
     <div id="three-wrap"></div>
     <div class="three-tools">
       <select id="sel-3d-hole"></select>
-      <label>Raio (m) <input id="in-3d-radius" type="number" value="300" min="50" max="5000" step="50"></label>
-      <label>Exagero <input id="in-3d-exag" type="number" value="1" min="1" max="10" step="0.5"></label>
+      <label>Área (raio m) <input id="in-3d-radius" type="number" value="500" min="50" max="5000" step="50"></label>
+      <label>Exagero do relevo <select id="in-3d-exag"><option value="auto" selected>Automático</option><option>1</option><option>1.5</option><option>2</option><option>3</option><option>5</option></select></label>
       <label><input id="chk-3d-sat" type="checkbox" checked> Satélite</label>
-      <button id="btn-3d-load" class="btn">Gerar 3D</button>
+      <button id="btn-3d-load" class="btn">Gerar 3D</button><button id="btn-3d-zoom" class="btn ghost">🔍 Aproximar do furo</button><button id="btn-3d-all" class="btn ghost">⛰ Visão geral</button>
       <span id="status-3d"></span>
     </div>
     <div id="legend3d" class="legend3d"></div>
@@ -100,6 +100,8 @@
       <label>Ignorar leituras com precisão pior que (m) <input id="set-maxacc" type="number" min="5" max="200" value="30"></label>
 
       <h3>Mapas offline</h3>
+      <label class="chk"><input id="set-autooff" type="checkbox" checked> Baixar mapa e relevo automaticamente (ao redor dos furos e da sua posição) sempre que houver internet</label>
+      <label>Raio baixado ao redor de cada furo (km) <input id="set-offkm" type="number" min="0.5" max="10" step="0.5" value="2"></label>
       <p class="mut">Mapas e relevo já vistos ficam guardados no celular. Use "⬇ Offline" no mapa para baixar uma área antes de ir a campo. <span id="tile-count"></span></p>
       <button id="btn-clear-tiles" class="btn ghost">Apagar mapas guardados</button>
 

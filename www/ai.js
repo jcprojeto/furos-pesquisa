@@ -94,14 +94,18 @@ Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null
     const p = Geo.parseCoordsText(text);
     return { source: 'leitura offline (OCR)', name: p.name, lat: p.lat, lon: p.lon, alt: p.alt, date: p.date, extra: text.replace(/\s+/g, ' ').slice(0, 200) };
   },
-  async ocr(blob) {
-    if (!this._worker) {
+  // prepara o leitor offline em segundo plano (deixa a 1ª leitura rápida)
+  warmup() { if (!this._wp) this._wp = (async () => {
       const base = new URL('lib/ocr/', location.href).href;
-      this._worker = await Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base.replace(/\/$/, ''), gzip: true, workerBlobURL: false });
-    }
-    // aumenta contraste para telas de GPS
+      const w = await Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base.replace(/\/$/, ''), gzip: true, workerBlobURL: false });
+      await w.setParameters({ tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789°º'\".,:;-/ ", preserve_interword_spaces: '1' });
+      return w; })().catch(e => { this._wp = null; throw e; });
+    return this._wp; },
+  async ocr(blob) {
+    this._worker = await this.warmup();
+    // aumenta contraste para telas de GPS (imagem menor = leitura mais rápida)
     const img = await createImageBitmap(blob);
-    const s = Math.min(2, 1600 / Math.max(img.width, img.height));
+    const s = Math.min(1.5, 1100 / Math.max(img.width, img.height));
     const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s;
     const x = c.getContext('2d'); x.filter = 'grayscale(1) contrast(1.6)'; x.drawImage(img, 0, 0, c.width, c.height);
     const { data } = await this._worker.recognize(c);

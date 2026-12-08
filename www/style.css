@@ -133,3 +133,9 @@ body.pinned .nav-shade{display:none!important}
 .nav-head img{width:52px;height:52px;border-radius:10px}
 .nav-head b{color:var(--acc);display:block}.nav-head small{color:var(--mut);font-size:11px}
 :root{--bg:#121c27;--panel:#1b2a3a;--line:#2c3f54}
+
+/* cores BBX */
+:root{--acc:#5bb57a;--bg:#141b20;--panel:#1f2a31;--line:#33434d}
+.brand .logo{background:#fff}
+
+#view-3d.active ~ #info-card, body .info-card.in3d{top:170px}

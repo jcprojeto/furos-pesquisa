@@ -7,7 +7,7 @@ const Export = {
     if (Cap && Cap.isNativePlatform && Cap.isNativePlatform() && P && P.Filesystem && P.Share) {
       const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(',')[1]); fr.readAsDataURL(blob); });
       const w = await P.Filesystem.writeFile({ path: name, data, directory: 'CACHE' });
-      await P.Share.share({ title: 'JC PROJETO · ' + name, files: [w.uri], dialogTitle: 'Salvar / enviar ' + name });
+      await P.Share.share({ title: 'BBX · ' + name, files: [w.uri], dialogTitle: 'Salvar / enviar ' + name });
       return;
     }
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
@@ -46,10 +46,10 @@ const Export = {
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const W = 210, M = 14; let y = 16;
     const t = h.team || {};
-    doc.setFillColor(31, 54, 78); doc.rect(0, 0, W, 30, 'F');
+    doc.setFillColor(43, 58, 70); doc.rect(0, 0, W, 30, 'F'); doc.setFillColor(91, 181, 122); doc.rect(0, 30, W, 1.5, 'F');
     try { const lg = await (await fetch('img/logo.png')).blob(); doc.addImage('data:image/png;base64,' + await AI.toBase64png(lg), 'PNG', M, 4, 22, 22); } catch (er) { console.warn(er); }
-    doc.setTextColor(240, 168, 48); doc.setFontSize(18); doc.setFont(undefined, 'bold'); doc.text('JC PROJETO', M + 27, 13);
-    doc.setTextColor(255, 255, 255); doc.setFontSize(9); doc.setFont(undefined, 'normal'); doc.text('Pesquisa Mineral · Furo de Trado', M + 27, 19);
+    doc.setTextColor(91, 181, 122); doc.setFontSize(18); doc.setFont(undefined, 'bold'); doc.text('BBX MINERALS', M + 27, 13);
+    doc.setTextColor(255, 255, 255); doc.setFontSize(9); doc.setFont(undefined, 'normal'); doc.text('Pesquisa Mineral · Relatório de Furo', M + 27, 19);
     doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')}`, W - M, 13, { align: 'right' });
     doc.setTextColor(0, 0, 0); y = 40;
     doc.setFontSize(15); doc.setFont(undefined, 'bold'); doc.text(`Relatório do Furo ${h.name}`, M, y); doc.setFont(undefined, 'normal');
@@ -74,9 +74,9 @@ const Export = {
         ['Observações', h.notes || '—']] });
     y = doc.lastAutoTable.finalY + 6;
     doc.autoTable({ startY: y, theme: 'grid', styles: { fontSize: 9 }, headStyles: { fillColor: [40, 46, 54] },
-      head: [['Equipe', 'Nome', 'Função', 'Telefone', 'Documento']],
-      body: [['Supervisor', (t.supervisor || {}).name || '—', 'Supervisor', (t.supervisor || {}).phone || '', (t.supervisor || {}).doc || ''],
-        ...(t.members || []).map((m, i) => [`Membro ${i + 1}`, m.name, m.role || '', m.phone || '', m.doc || ''])] });
+      head: [['Equipe', 'Nome', 'Função']],
+      body: [['Supervisor', (t.supervisor || {}).name || '—', 'Supervisor'],
+        ...(t.members || []).map((m, i) => [`Membro ${i + 1}`, m.name, m.role || ''])] });
     y = doc.lastAutoTable.finalY + 6;
     if ((h.log || []).length) {
       doc.autoTable({ startY: y, theme: 'grid', styles: { fontSize: 9 }, headStyles: { fillColor: [40, 46, 54] },
@@ -105,7 +105,7 @@ const Export = {
       }
     }
     const n = doc.getNumberOfPages();
-    for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.text(`JC PROJETO · Pesquisa Mineral · ${h.name} · pág. ${i}/${n}`, W / 2, 292, { align: 'center' }); }
+    for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.text(`BBX Minerals · Pesquisa Mineral · ${h.name} · pág. ${i}/${n}`, W / 2, 292, { align: 'center' }); }
     return doc.output('blob');
   },
   // Planilha Excel (.xlsx) com abas: Furos (planejada x executada), Metros, Equipe, Diário
@@ -134,8 +134,8 @@ const Export = {
       'Descrição': m.desc || '', 'Descrição IA': m.aiDesc || '', 'Recuperação (%)': m.recovery ?? '', 'Cor': m.color,
       'Fotos': allPh.filter(p => p.holeId === h.id && p.meter === i).length })));
     const equipe = holes.flatMap(h => { const t = h.team || { supervisor: {}, members: [] }; return [
-      { 'Furo': h.name, 'Função': 'Supervisor', 'Nome': t.supervisor.name || '', 'Telefone': t.supervisor.phone || '', 'CPF / Matrícula': t.supervisor.doc || '' },
-      ...(t.members || []).map(m => ({ 'Furo': h.name, 'Função': m.role || 'Membro', 'Nome': m.name || '', 'Telefone': m.phone || '', 'CPF / Matrícula': m.doc || '' }))]; });
+      { 'Furo': h.name, 'Função': 'Supervisor', 'Nome': t.supervisor.name || '' },
+      ...(t.members || []).map(m => ({ 'Furo': h.name, 'Função': m.role || 'Membro', 'Nome': m.name || '' }))]; });
     const diario = holes.flatMap(h => (h.log || []).map(d => {
       const hrs = d.hIni && d.hFim ? (([a, b]) => b - a)([d.hIni, d.hFim].map(t => { const [x, y] = t.split(':'); return +x + (+y) / 60; })) - (+d.pausa || 0) : '';
       return { 'Furo': h.name, 'Data': d.date ? new Date(d.date + 'T12:00') : '', 'Hora início': d.hIni || '', 'Hora fim': d.hFim || '', 'Paradas (h)': +d.pausa || 0,
@@ -171,7 +171,7 @@ const Export = {
     return holes.map(h => {
       const loc = h.execLat != null ? [h.execLat, h.execLon, 'executada'] : [h.planLat ?? h.lat, h.planLon ?? h.lon, 'planejada'];
       const u = Geo.latLonToUtm(loc[0], loc[1]);
-      return `*JC PROJETO* · *${h.name}* — ${h.status}\n📍 ${loc[0].toFixed(6)}, ${loc[1].toFixed(6)} (${loc[2]})\nUTM ${u.zone}${u.hem} E ${u.E.toFixed(0)} N ${u.N.toFixed(0)}\n` +
+      return `*BBX* · *${h.name}* — ${h.status}\n📍 ${loc[0].toFixed(6)}, ${loc[1].toFixed(6)} (${loc[2]})\nUTM ${u.zone}${u.hem} E ${u.E.toFixed(0)} N ${u.N.toFixed(0)}\n` +
         `Profundidade: ${h.meters.length} m · Ø ${h.diameter}"\nInício: ${this.fmtDT(h.start)} · Fim: ${this.fmtDT(h.end)}\n` +
         `https://maps.google.com/?q=${loc[0].toFixed(6)},${loc[1].toFixed(6)}`;
     }).join('\n\n');

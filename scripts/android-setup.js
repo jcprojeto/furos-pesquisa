@@ -7,8 +7,8 @@ const copy = (a, b) => { for (const f of fs.readdirSync(a)) { const s = path.joi
 copy(src, res);
 const strings = path.join(res, 'values', 'strings.xml');
 if (fs.existsSync(strings)) fs.writeFileSync(strings, fs.readFileSync(strings, 'utf8')
-  .replace(/<string name="app_name">.*?<\/string>/, '<string name="app_name">JC PROJETO</string>')
-  .replace(/<string name="title_activity_main">.*?<\/string>/, '<string name="title_activity_main">JC PROJETO</string>'));
+  .replace(/<string name="app_name">.*?<\/string>/, '<string name="app_name">BBX</string>')
+  .replace(/<string name="title_activity_main">.*?<\/string>/, '<string name="title_activity_main">BBX</string>'));
 const man = path.join(res, '..', 'AndroidManifest.xml');
 let m = fs.readFileSync(man, 'utf8');
 for (const p of ['ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'CAMERA'])

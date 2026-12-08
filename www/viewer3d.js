@@ -36,7 +36,7 @@ const V = window.Viewer3D = {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     wrap.appendChild(this.renderer.domElement);
-    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x9cc3e6);
+    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0xd9dde0);
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 50000);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = false;
@@ -49,8 +49,11 @@ const V = window.Viewer3D = {
     // controle de transparência do terreno
     const tools = $('.three-tools');
     tools.insertAdjacentHTML('beforeend', `<label><input id="chk-3d-cont" type="checkbox" checked> Curvas de nível</label><label>Transparência <input id="in-3d-op" type="range" min="0.1" max="1" step="0.05" value="0.65" style="width:90px"></label>`);
-    $('#in-3d-op').oninput = e => { if (this.terrain) { this.terrain.material.opacity = +e.target.value; this.terrain.material.transparent = +e.target.value < 1; } };
+    $('#in-3d-op').oninput = e => this.setOpacity(+e.target.value);
     $('#btn-3d-load').onclick = () => this.build();
+    $('#btn-3d-zoom').onclick = () => this.zoomHole();
+    $('#btn-3d-all').onclick = () => this.overview();
+    $('#in-3d-op').value = 1;
 
     // clique para selecionar um metro
     const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
@@ -88,11 +91,11 @@ const V = window.Viewer3D = {
     const focus = sel ? holes.filter(h => h.id === sel) : holes;
     const lat0 = focus.reduce((s, h) => s + h.lat, 0) / focus.length, lon0 = focus.reduce((s, h) => s + h.lon, 0) / focus.length;
     const mLat = 111320, mLon = 111320 * Math.cos(lat0 * Math.PI / 180);
-    let R = +$('#in-3d-radius').value || 300;
+    let R = +$('#in-3d-radius').value || 500;
     focus.forEach(h => R = Math.max(R, Math.abs(h.lat - lat0) * mLat + 100, Math.abs(h.lon - lon0) * mLon + 100));
-    const exag = +$('#in-3d-exag').value || 1;
+    const exSel = $('#in-3d-exag').value;
     const bbox = { n: lat0 + R / mLat, s: lat0 - R / mLat, e: lon0 + R / mLon, w: lon0 - R / mLon };
-    this.ctx = { lat0, lon0, mLat, mLon, R, exag };
+    this.ctx = { lat0, lon0, mLat, mLon, R, exag: 1 };
     this.status('Baixando modelo de elevação…');
 
     let sampler;
@@ -120,6 +123,9 @@ const V = window.Viewer3D = {
       const h = sampler(lat0 - zz / mLat, lon0 + x / mLon); hs.push(h); min = Math.min(min, h); max = Math.max(max, h);
     }
     this.base = min;
+    // exagero automático: deixa o relevo visível (como uma maquete), sem distorcer demais
+    const exag = exSel === 'auto' ? Math.max(1, Math.min(5, (R * 0.25) / Math.max(1, max - min))) : +exSel;
+    this.ctx.exag = exag;
     const colors = [];
     for (let i = 0; i < pos.count; i++) {
       pos.setY(i, (hs[i] - min) * exag);
@@ -129,7 +135,7 @@ const V = window.Viewer3D = {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     const op = +$('#in-3d-op').value;
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: op < 1, opacity: op, depthWrite: false });
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: op < 1, opacity: op, depthWrite: op >= 1 });
 
     const cv = document.createElement('canvas'); cv.width = cv.height = 2048; const cx = cv.getContext('2d');
     let painted = false;
@@ -165,28 +171,61 @@ const V = window.Viewer3D = {
 
     this.group.clear();
     this.terrain = new THREE.Mesh(geo, mat); this.terrain.renderOrder = 2; this.group.add(this.terrain);
-    // contorno da base
-    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(2 * R, 1, 2 * R)), new THREE.LineBasicMaterial({ color: 0x333333 }));
-    edge.position.y = -0.5; this.group.add(edge);
+    // bloco de terreno: laterais em perfil até a base (abaixo do furo mais profundo)
+    const maxDepth = Math.max(15, ...App.holes.map(h => h.meters.length + 5));
+    const baseY = -maxDepth * exag;
+    this.baseY = baseY;
+    const wallPos = [], wallCol = [], top = new THREE.Color(0x7a5a3a), bot = new THREE.Color(0x3b2a1c);
+    const edgeIdx = [];
+    for (let k = 0; k <= N; k++) edgeIdx.push(k);                        // norte
+    for (let r = 1; r <= N; r++) edgeIdx.push(r * (N + 1) + N);          // leste
+    for (let k = N - 1; k >= 0; k--) edgeIdx.push(N * (N + 1) + k);      // sul
+    for (let r = N - 1; r >= 0; r--) edgeIdx.push(r * (N + 1));          // oeste
+    for (let i = 0; i < edgeIdx.length - 1; i++) {
+      const a = edgeIdx[i], b = edgeIdx[i + 1];
+      const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a), bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+      wallPos.push(ax, ay, az, bx, by, bz, bx, baseY, bz, ax, ay, az, bx, baseY, bz, ax, baseY, az);
+      for (const y of [ay, by, baseY, ay, baseY, baseY]) { const c = top.clone().lerp(bot, Math.min(1, (ay - y) / Math.max(1, ay - baseY))); wallCol.push(c.r, c.g, c.b); }
+    }
+    const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3)); wg.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3)); wg.computeVertexNormals();
+    this.walls = new THREE.Mesh(wg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: op }));
+    this.group.add(this.walls);
+    const bottom = new THREE.Mesh(new THREE.PlaneGeometry(2 * R, 2 * R), new THREE.MeshLambertMaterial({ color: 0x2e2116, side: THREE.DoubleSide }));
+    bottom.rotation.x = -Math.PI / 2; bottom.position.y = baseY; this.group.add(bottom);
 
     this.drawHoles();
-    // câmera
-    const top = (max - min) * exag;
-    let target;
-    if (focus.length === 1) {
-      const c = this.collar(focus[0]), dd = Math.max(30, (focus[0].meters.length || 5) * exag * 1.6);
-      target = c.clone().add(new THREE.Vector3(0, -(focus[0].meters.length * exag) / 2, 0));
-      this.camera.position.set(c.x + dd, c.y + dd * 0.7, c.z + dd);
-    } else {
-      target = new THREE.Vector3(0, top / 2, 0);
-      this.camera.position.set(R * 0.9, top + R * 0.8, R * 1.1);
-    }
-    this.controls.target.copy(target); this.camera.lookAt(target);
+    this.top = (max - min) * exag; this.focus = focus.length === 1 ? focus[0] : null;
+    this.overview(true);
     this.built = true;
     this.controls.update(); this.render();
     this.status(`Área ${Math.round(2 * R)} × ${Math.round(2 * R)} m · cotas ${min.toFixed(0)}–${max.toFixed(0)} m${this.contourStep ? ' · curvas a cada ' + this.contourStep + ' m' : ''}`);
   },
 
+  // visão geral em perspectiva (bloco de terreno inteiro, como maquete)
+  overview(silent) {
+    if (!this.ctx) return;
+    const { R } = this.ctx, top = this.top || 0;
+    const fit = 1 / Math.tan(this.camera.fov * Math.PI / 360) * Math.max(1, 1.25 / this.camera.aspect);
+    this.camera.position.set(-R * 0.75 * fit * 0.62, top + R * 0.95 * fit * 0.7, R * 1.35 * fit * 0.7);
+    this.controls.target.set(0, this.baseY * 0.25, 0); this.camera.lookAt(this.controls.target);
+    if (this.terrain) { const op = +$('#in-3d-op').value; this.setOpacity(op); }
+    this.controls.update(); this.render();
+  },
+  // aproxima do furo selecionado e deixa o terreno transparente para ver o furo descendo
+  zoomHole() {
+    if (!this.ctx) return;
+    const sel = $('#sel-3d-hole').value, h = App.holes.find(x => x.id === sel) || this.focus || App.holes.find(x => x.meters.length) || App.holes[0];
+    if (!h) return;
+    const c = this.collar(h), { exag } = this.ctx, d = Math.max(30, (h.meters.length || 5) * exag * 1.8);
+    this.controls.target.copy(c.clone().add(new THREE.Vector3(0, -(h.meters.length * exag) / 2, 0)));
+    this.camera.position.set(c.x + d, c.y + d * 0.6, c.z + d); this.camera.lookAt(this.controls.target);
+    this.setOpacity(0.45); $('#in-3d-op').value = 0.45;
+    this.controls.update(); this.render();
+  },
+  setOpacity(v) {
+    for (const m of [this.terrain, this.walls]) if (m) { m.material.opacity = v; m.material.transparent = v < 1; m.material.depthWrite = v >= 1; m.material.needsUpdate = true; }
+    this.render();
+  },
   collar(h) {
     const { lat0, lon0, mLat, mLon, exag } = this.ctx;
     const ground = this.sampler(h.lat, h.lon);
@@ -224,7 +263,7 @@ const V = window.Viewer3D = {
         const s = new THREE.Mesh(new THREE.CylinderGeometry(rVis * 0.4, rVis * 0.4, rVis * 6, 12), new THREE.MeshLambertMaterial({ color: stc, emissive: 0x000000 }));
         s.position.copy(c).add(new THREE.Vector3(0, rVis * 3, 0)); s.userData = { holeId: h.id, meter: null }; this.holeGroup.add(s); this.holeMeshes.push(s);
       }
-      this.holeGroup.add(this.label(h.name, c.clone().add(new THREE.Vector3(0, rVis * (h.meters.length ? 5 : 8), 0)), Math.min(R, rVis * 90), App.stateColor[st]));
+      this.holeGroup.add(this.label(h.name, c.clone().add(new THREE.Vector3(0, rVis * (h.meters.length ? 5 : 8), 0)), Math.min(R * 0.6, rVis * 45), App.stateColor[st]));
     });
     $('#legend3d').innerHTML = leg.length ? '<b>Materiais</b>' + leg.map(([n, c]) => `<div><i style="background:${c}"></i>${n}</div>`).join('') : '<small>1 toque: resumo · 2 toques: abre o furo</small>';
   },
@@ -237,7 +276,7 @@ const V = window.Viewer3D = {
   select(mesh) {
     if (this.selected) this.selected.material.emissive.setHex(0);
     this.selected = mesh; mesh.material.emissive.setHex(0x444444);
-    this.render(); const h = App.holes.find(x => x.id === mesh.userData.holeId); if (h) App.showInfo(h, mesh.userData.meter);
+    this.render(); const h = App.holes.find(x => x.id === mesh.userData.holeId); if (h) { App.showInfo(h, mesh.userData.meter); $('#info-card').classList.add('in3d'); }
   },
   refreshHole() { if (this.built) { this.drawHoles(); this.render(); } }
 };
