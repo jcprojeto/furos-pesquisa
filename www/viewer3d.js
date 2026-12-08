@@ -33,7 +33,9 @@ const V = window.Viewer3D = {
   init() {
     if (this.inited) return; this.inited = true;
     const wrap = $('#three-wrap');
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    try { this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); }
+    catch (e) { this.inited = false; this.msg('Este celular não conseguiu iniciar o 3D (WebGL): ' + e.message); throw e; }
+    this.renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); this.msg('O 3D foi interrompido por falta de memória. Toque em Gerar 3D de novo (use uma área menor).'); this.built = false; });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     wrap.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0xd9dde0);
@@ -54,6 +56,7 @@ const V = window.Viewer3D = {
     $('#btn-3d-zoom').onclick = () => this.zoomHole();
     $('#btn-3d-opts').onclick = () => { $('#tools3d').classList.toggle('min'); setTimeout(() => this.resize(), 50); };
     $('#btn-3d-shot').onclick = () => this.snapshot();
+    $('#btn-3d-iso').onclick = () => this.isometric();
     document.querySelectorAll('#orbit-pad button').forEach(b => {
       let t = null; const act = () => this.orbit(b.dataset.o);
       const stop = () => { clearInterval(t); t = null; };
@@ -61,7 +64,7 @@ const V = window.Viewer3D = {
       ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, stop));
     });
     $('#btn-3d-all').onclick = () => this.overview();
-    $('#in-3d-op').value = 1;
+    $('#in-3d-op').value = App._op3d ?? 1;
 
     // clique para selecionar um metro
     const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
@@ -88,19 +91,32 @@ const V = window.Viewer3D = {
     const w = $('#three-wrap'); if (!w.clientWidth) return;
     this.renderer.setSize(w.clientWidth, w.clientHeight); this.camera.aspect = w.clientWidth / w.clientHeight; this.camera.updateProjectionMatrix(); this.render();
   },
-  onShow() { this.init(); setTimeout(() => this.resize(), 30); if (!this.built && App.holes.length) this.build(); },
+  onShow() {
+    try { this.init(); } catch (e) { return; }
+    setTimeout(() => this.resize(), 30);
+    if (!App.holes.length) return this.msg('Cadastre ou importe um furo para ver o 3D.');
+    if (!this.built) this.build();
+  },
 
   status(t) { $('#status-3d').textContent = t; },
 
-  async build() {
-    this.init();
+  msg(t) { const m = $('#msg3d'); if (!m) return; m.hidden = !t; m.textContent = t || ''; },
+  // evita duas montagens ao mesmo tempo e mostra qualquer erro na tela
+  build() {
+    if (this._building) return this._building;
+    this._building = this._build().catch(e => { console.error(e); this.msg('Erro ao montar o 3D: ' + (e.message || e)); this.status('erro'); })
+      .finally(() => { this._building = null; });
+    return this._building;
+  },
+  async _build() {
+    this.init(); this.msg(''); this.resize();
     const holes = App.holes; if (!holes.length) return this.status('Cadastre um furo primeiro');
     const sel = $('#sel-3d-hole').value;
     const focus = sel ? holes.filter(h => h.id === sel) : holes;
     const lat0 = focus.reduce((s, h) => s + h.lat, 0) / focus.length, lon0 = focus.reduce((s, h) => s + h.lon, 0) / focus.length;
     const mLat = 111320, mLon = 111320 * Math.cos(lat0 * Math.PI / 180);
     let R = +$('#in-3d-radius').value || 500;
-    focus.forEach(h => R = Math.max(R, Math.abs(h.lat - lat0) * mLat + 100, Math.abs(h.lon - lon0) * mLon + 100));
+    focus.forEach(h => R = Math.max(R, Math.abs(h.lat - lat0) * mLat + 30, Math.abs(h.lon - lon0) * mLon + 30));
     const exSel = $('#in-3d-exag').value;
     const bbox = { n: lat0 + R / mLat, s: lat0 - R / mLat, e: lon0 + R / mLon, w: lon0 - R / mLon };
     this.ctx = { lat0, lon0, mLat, mLon, R, exag: 1 };
@@ -123,7 +139,7 @@ const V = window.Viewer3D = {
     this.sampler = sampler;
 
     // malha do terreno
-    const N = 200;
+    const N = /Android|iPhone|iPad/i.test(navigator.userAgent) ? 150 : 200;
     const geo = new THREE.PlaneGeometry(2 * R, 2 * R, N, N); geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position; let min = Infinity, max = -Infinity; const hs = [];
     for (let i = 0; i < pos.count; i++) {
@@ -134,6 +150,9 @@ const V = window.Viewer3D = {
     // exagero automático: deixa o relevo visível (como uma maquete), sem distorcer demais
     const exag = exSel === 'auto' ? Math.max(1, Math.min(5, (R * 0.25) / Math.max(1, max - min))) : +exSel;
     this.ctx.exag = exag;
+    // escala vertical dos furos: o furo mais fundo ocupa ~35% da largura da área (intervalos continuam proporcionais)
+    const deep = Math.max(3, ...App.holes.map(h => depthOf(h)));
+    const hx = Math.max(exag, Math.min(40, (R * 0.35) / deep)); this.ctx.hx = hx;
     const colors = [];
     for (let i = 0; i < pos.count; i++) {
       pos.setY(i, (hs[i] - min) * exag);
@@ -145,7 +164,8 @@ const V = window.Viewer3D = {
     const op = +$('#in-3d-op').value;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: op < 1, opacity: op, depthWrite: op >= 1 });
 
-    const TS = Math.min(4096, this.renderer.capabilities.maxTextureSize || 2048); const cv = document.createElement('canvas'); cv.width = cv.height = TS; const cx = cv.getContext('2d');
+    const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || innerWidth < 900;
+    const TS = Math.min(mobile ? 2048 : 4096, this.renderer.capabilities.maxTextureSize || 2048); const cv = document.createElement('canvas'); cv.width = cv.height = TS; const cx = cv.getContext('2d');
     let painted = false;
     if ($('#chk-3d-sat').checked) {
       try {
@@ -180,8 +200,8 @@ const V = window.Viewer3D = {
     this.group.clear();
     this.terrain = new THREE.Mesh(geo, mat); this.terrain.renderOrder = 2; this.group.add(this.terrain);
     // bloco de terreno: laterais em perfil até a base (abaixo do furo mais profundo)
-    const maxDepth = Math.max(15, ...App.holes.map(h => h.meters.length + 5));
-    const baseY = -maxDepth * exag;
+    const maxDepth = Math.max(15, ...App.holes.map(h => depthOf(h) + 5));
+    const baseY = -Math.max(maxDepth * exag, (deep + 2) * hx + (max - min) * exag * 0.2);
     this.baseY = baseY;
     const wallPos = [], wallCol = [], top = new THREE.Color(0x7a5a3a), bot = new THREE.Color(0x3b2a1c);
     const edgeIdx = [];
@@ -207,7 +227,7 @@ const V = window.Viewer3D = {
     if (innerWidth < 700) $('#tools3d').classList.add('min');  // no celular recolhe as opções e mostra o terreno inteiro
     this.built = true;
     this.controls.update(); this.render();
-    this.status(`Área ${Math.round(2 * R)} × ${Math.round(2 * R)} m · cotas ${min.toFixed(0)}–${max.toFixed(0)} m${this.contourStep ? ' · curvas a cada ' + this.contourStep + ' m' : ''}`);
+    this.status(`Área ${Math.round(2 * R)} × ${Math.round(2 * R)} m · cotas ${min.toFixed(0)}–${max.toFixed(0)} m · relevo ${exag.toFixed(1)}x · furos ${hx.toFixed(1)}x${this.contourStep ? ' · curvas a cada ' + this.contourStep + ' m' : ''}`);
   },
 
   // botões de órbita: girar, inclinar, aproximar
@@ -234,6 +254,75 @@ const V = window.Viewer3D = {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
     await Export.share(`BBX_3D_${nm.replace(/[^\w-]+/g, '_')}.jpg`, blob);
   },
+  // ===== Exportar isométrico: vista técnica mostrando a profundidade de cada intervalo =====
+  async isometric() {
+    if (!this.built) await this.build();
+    if (!this.built) return;
+    const sel = $('#sel-3d-hole').value, one = App.holes.find(x => x.id === sel) || this.focus;
+    const { R } = this.ctx, exag = this.ctx.hx || this.ctx.exag, W = 1600, H = 1200;
+    let target, size;
+    if (one) { const c = this.collar(one), d = Math.max(3, depthOf(one)) * exag; target = c.clone().add(new THREE.Vector3(0, -d / 2, 0)); size = Math.max(d * 1.5, 12); }
+    else { target = new THREE.Vector3(0, this.baseY / 2, 0); size = R * 2.3; }
+    const asp = W / H, cam = new THREE.OrthographicCamera(-size * asp / 2, size * asp / 2, size / 2, -size / 2, -R * 20, R * 20);
+    cam.position.copy(target).add(new THREE.Vector3(1, 1, 1).normalize().multiplyScalar(R * 3)); cam.lookAt(target); cam.updateProjectionMatrix();
+    const op = +$('#in-3d-op').value; this.setOpacity(one ? 0.3 : 0.55);
+    // modo técnico: esconde rótulos 3D; com 1 furo mostra só o furo e uma fatia de terreno na boca
+    const hidden = [], oldBg = this.scene.background;
+    this.holeGroup.children.forEach(o => { if (o.isSprite && o.visible) { o.visible = false; hidden.push(o); } });
+    let disc = null;
+    if (one) {
+      for (const o of [this.terrain, this.walls, ...this.group.children]) if (o && o.visible) { o.visible = false; hidden.push(o); }
+      this.scene.background = new THREE.Color(0xffffff);
+      const c0 = this.collar(one), rr = Math.max(2.5, depthOf(one) * exag * 0.3);
+      disc = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr, Math.max(0.15, rr * 0.06), 48), new THREE.MeshLambertMaterial({ color: 0x8d7b5a, transparent: true, opacity: 0.35, depthWrite: false }));
+      disc.position.copy(c0).add(new THREE.Vector3(0, -Math.max(0.15, rr * 0.06) / 2, 0)); this.scene.add(disc);
+    }
+    const old = new THREE.Vector2(); this.renderer.getSize(old); const pr = this.renderer.getPixelRatio();
+    this.renderer.setPixelRatio(1); this.renderer.setSize(W, H, false); this.renderer.render(this.scene, cam);
+    const out = document.createElement('canvas'); out.width = W; out.height = H + 150; const x = out.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, out.width, out.height); x.drawImage(this.renderer.domElement, 0, 90);
+    hidden.forEach(o => o.visible = true); if (disc) { this.scene.remove(disc); disc.geometry.dispose(); } this.scene.background = oldBg;
+    this.renderer.setPixelRatio(pr); this.renderer.setSize(old.x, old.y); this.setOpacity(op); this.render();
+    const P = v => { const p = v.clone().project(cam); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H + 90]; };
+    // cabeçalho
+    x.fillStyle = '#2b3a46'; x.fillRect(0, 0, W, 80);
+    try { const lg = await createImageBitmap(await (await fetch('img/logo.png')).blob()); x.drawImage(lg, 14, 10, 60, 60); } catch { }
+    x.fillStyle = '#5bb57a'; x.font = 'bold 34px sans-serif'; x.fillText('BBX · Vista isométrica' + (one ? ' · ' + one.name : ' · todos os furos'), 90, 44);
+    x.fillStyle = '#fff'; x.font = '18px sans-serif'; x.fillText(`Escala vertical dos furos ${exag.toFixed(1)}x · ${new Date().toLocaleString('pt-BR')}`, 90, 68);
+    // cotas de profundidade nos furos
+    const holes = one ? [one] : App.holes.filter(h => App.filt[App.state(h)] && Math.abs((h.lat - this.ctx.lat0) * this.ctx.mLat) <= R && Math.abs((h.lon - this.ctx.lon0) * this.ctx.mLon) <= R);
+    const leg = [];
+    for (const h of holes) {
+      const c = this.collar(h), az = (h.azimuth || 0) * Math.PI / 180, dip = (h.dip ?? 90) * Math.PI / 180;
+      const dir = new THREE.Vector3(Math.sin(az) * Math.cos(dip), -Math.sin(dip), -Math.cos(az) * Math.cos(dip)).normalize();
+      const at = d => P(c.clone().addScaledVector(dir, d * exag));
+      const [cx, cy] = P(c);
+      const rVis = (h.diameter / 3) * Math.max(0.5, R / 60), side = new THREE.Vector3(1, 0, -1).normalize();
+      const ps = P(c.clone().addScaledVector(side, rVis * 1.3)), off = Math.hypot(ps[0] - cx, ps[1] - cy) + 12;
+      x.font = 'bold 22px sans-serif'; x.fillStyle = '#111'; x.strokeStyle = '#fff'; x.lineWidth = 5;
+      const nm = `${h.name}  (${fmtM(depthOf(h))} m)`; x.strokeText(nm, cx + off, cy - off * 0.6); x.fillText(nm, cx + off, cy - off * 0.6);
+      if (one) {
+        x.font = '17px sans-serif'; x.lineWidth = 2; x.strokeStyle = '#333';
+        const marks = [0]; h.meters.forEach((m, i) => marks.push(ivOf(h, i).ate));
+        marks.forEach((d, k) => {
+          const [px, py] = at(d); x.beginPath(); x.moveTo(px + off - 6, py); x.lineTo(px + off + 24, py); x.stroke();
+          x.fillStyle = k === marks.length - 1 ? '#c62828' : '#111'; x.font = k === marks.length - 1 ? 'bold 19px sans-serif' : '17px sans-serif';
+          x.fillText(`${fmtM(d)} m`, px + off + 30, py + 6);
+        });
+        h.meters.forEach((m, i) => { const iv = ivOf(h, i), [px, py] = at((iv.de + iv.ate) / 2);
+          if (m.material || m.sample) { x.textAlign = 'right'; x.fillStyle = '#222'; x.font = 'bold 16px sans-serif'; x.fillText(m.material || '', px - off, py + (m.sample ? -4 : 5));
+            if (m.sample) { x.fillStyle = '#c62828'; x.fillText('🧪 ' + m.sample.id, px - off, py + 16); } x.textAlign = 'left'; } });
+      } else { const [bx, by] = at(depthOf(h)); x.fillStyle = '#c62828'; x.font = 'bold 16px sans-serif'; x.fillText(`${fmtM(depthOf(h))} m`, bx + 8, by + 5); }
+      h.meters.forEach(m => { if (m.material && !leg.find(l => l[0] === m.material)) leg.push([m.material, m.color]); });
+    }
+    // legenda de materiais
+    let ly = H + 110; x.font = 'bold 18px sans-serif'; x.fillStyle = '#111'; x.fillText('Materiais:', 20, ly);
+    let lx = 130; x.font = '17px sans-serif';
+    for (const [n, col] of leg) { const w = x.measureText(n).width + 50; if (lx + w > W - 20) { lx = 130; ly += 26; } x.fillStyle = col; x.fillRect(lx, ly - 15, 20, 20); x.strokeStyle = '#333'; x.lineWidth = 1; x.strokeRect(lx, ly - 15, 20, 20); x.fillStyle = '#111'; x.fillText(n, lx + 26, ly); lx += w; }
+    if (!leg.length) { x.fillStyle = '#666'; x.fillText('(sem material descrito)', 130, ly); }
+    const blob = await new Promise(r => out.toBlob(r, 'image/jpeg', 0.92));
+    await Export.share(`BBX_isometrico_${(one ? one.name : 'furos').replace(/[^\w-]+/g, '_')}.jpg`, blob);
+  },
   // visão geral em perspectiva (bloco de terreno inteiro, como maquete)
   overview(silent) {
     if (!this.ctx) return;
@@ -249,8 +338,8 @@ const V = window.Viewer3D = {
     if (!this.ctx) return;
     const sel = $('#sel-3d-hole').value, h = App.holes.find(x => x.id === sel) || this.focus || App.holes.find(x => x.meters.length) || App.holes[0];
     if (!h) return;
-    const c = this.collar(h), { exag } = this.ctx, d = Math.max(30, (h.meters.length || 5) * exag * 1.8);
-    this.controls.target.copy(c.clone().add(new THREE.Vector3(0, -(h.meters.length * exag) / 2, 0)));
+    const c = this.collar(h), exag = this.ctx.hx || this.ctx.exag, d = Math.max(30, (depthOf(h) || 5) * exag * 1.8);
+    this.controls.target.copy(c.clone().add(new THREE.Vector3(0, -(depthOf(h) * exag) / 2, 0)));
     this.camera.position.set(c.x + d, c.y + d * 0.6, c.z + d); this.camera.lookAt(this.controls.target);
     this.setOpacity(0.45); $('#in-3d-op').value = 0.45;
     this.controls.update(); this.render();
@@ -276,20 +365,24 @@ const V = window.Viewer3D = {
       const stc = new THREE.Color(App.stateColor[st]);
       const c = this.collar(h);
       // raio visual proporcional às polegadas (ampliado para ficar visível na escala do terreno)
-      const rVis = (h.diameter / 3) * Math.max(0.5, R / 250);
+      const rVis = (h.diameter / 3) * Math.max(0.5, R / 60);
       const az = (h.azimuth || 0) * Math.PI / 180, dip = (h.dip ?? 90) * Math.PI / 180;
       const dir = new THREE.Vector3(Math.sin(az) * Math.cos(dip), -Math.sin(dip), -Math.cos(az) * Math.cos(dip)).normalize();
       const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-      const L = exag; // 1 metro do furo com o mesmo exagero vertical do terreno
+      const L = this.ctx.hx || exag; // 1 metro do furo na escala vertical dos furos
       // boca do furo
       const ring = new THREE.Mesh(new THREE.TorusGeometry(rVis * 1.25, rVis * 0.25, 8, 32), new THREE.MeshLambertMaterial({ color: stc, emissive: 0x000000 }));
       ring.rotation.x = Math.PI / 2; ring.position.copy(c); ring.userData = { holeId: h.id, meter: null }; this.holeGroup.add(ring); this.holeMeshes.push(ring);
       h.meters.forEach((m, i) => {
-        const g = new THREE.CylinderGeometry(rVis, rVis, L * 0.97, 24);
+        const iv = ivOf(h, i), len = iv.ate - iv.de;
+        const g = new THREE.CylinderGeometry(rVis, rVis, L * len * 0.97, 24);
         const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: m.color, emissive: 0x000000 }));
-        mesh.position.copy(c).addScaledVector(dir, L * (i + 0.5)); mesh.quaternion.copy(q);
+        mesh.position.copy(c).addScaledVector(dir, L * (iv.de + len / 2)); mesh.quaternion.copy(q);
         mesh.userData = { holeId: h.id, meter: i }; mesh.renderOrder = 1;
         this.holeGroup.add(mesh); this.holeMeshes.push(mesh);
+        if (m.sample) { const ring = new THREE.Mesh(new THREE.TorusGeometry(rVis * 1.12, rVis * 0.12, 6, 28), new THREE.MeshLambertMaterial({ color: 0xe53935 }));
+          ring.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2));
+          ring.position.copy(mesh.position); this.holeGroup.add(ring); }
         if (m.material && !leg.find(x => x[0] === m.material)) leg.push([m.material, m.color]);
       });
       if (!h.meters.length) { // furo sem metros (projetado): estaca na cor da situação, acima do solo

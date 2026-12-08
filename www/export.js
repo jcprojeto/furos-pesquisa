@@ -34,7 +34,7 @@ const Export = {
     const head = ['Furo', 'Latitude', 'Longitude', 'UTM', 'Cota', 'Diâmetro (pol)', 'Profundidade (m)', 'Início', 'Fim', 'Tempo de serviço (h)', 'Status', 'Método', 'Supervisor', 'Equipe'];
     const rows = holes.map(h => {
       const u = Geo.latLonToUtm(h.lat, h.lon), t = h.team || {};
-      return [h.name, h.lat.toFixed(7), h.lon.toFixed(7), `${u.zone}${u.hem} ${u.E.toFixed(1)} ${u.N.toFixed(1)}`, h.alt ?? '', h.diameter, h.meters.length,
+      return [h.name, h.lat.toFixed(7), h.lon.toFixed(7), `${u.zone}${u.hem} ${u.E.toFixed(1)} ${u.N.toFixed(1)}`, h.alt ?? '', h.diameter, depthOf(h),
         this.fmtDT(h.start), this.fmtDT(h.end), (this.serviceHours(h) ?? '').toString().replace('.', ','), h.status || '', h.method || '',
         (t.supervisor && t.supervisor.name) || '', (t.members || []).map(m => m.name).join(' / ')];
     });
@@ -68,9 +68,9 @@ const Export = {
         ['Azimute / inclinação', `${h.azimuth || 0}° / ${h.dip ?? 90}°`],
         ['Status', h.status || '—'],
         ['Início', this.fmtDT(h.start)], ['Término', this.fmtDT(h.end)],
-        ['Profundidade atingida', `${h.meters.length} m`],
+        ['Profundidade atingida', `${fmtM(depthOf(h))} m`],
         ['Tempo de serviço', this.hours(sh)],
-        ['Produtividade', sh ? `${(h.meters.length / sh).toFixed(2).replace('.', ',')} m/h` : '—'],
+        ['Produtividade', sh ? `${(depthOf(h) / sh).toFixed(2).replace('.', ',')} m/h` : '—'],
         ['Observações', h.notes || '—']] });
     y = doc.lastAutoTable.finalY + 6;
     doc.autoTable({ startY: y, theme: 'grid', styles: { fontSize: 9 }, headStyles: { fillColor: [40, 46, 54] },
@@ -86,10 +86,10 @@ const Export = {
     }
     const photos = await DB.photosOf(h.id);
     doc.autoTable({ startY: y, theme: 'grid', styles: { fontSize: 8.5 }, headStyles: { fillColor: [40, 46, 54] },
-      head: [['', 'Intervalo', 'Material', 'Descrição', 'Recup.', 'Fotos']],
-      body: h.meters.map((m, i) => ['', `${i}–${i + 1} m`, m.material || '', [m.desc, m.aiDesc ? '(IA) ' + m.aiDesc : ''].filter(Boolean).join('\n'),
-        m.recovery != null ? m.recovery + '%' : '', photos.filter(p => p.meter === i).length]),
-      columnStyles: { 0: { cellWidth: 5 }, 3: { cellWidth: 85 } },
+      head: [['', 'Intervalo', 'Material', 'Descrição', 'Recup.', 'Amostra', 'Fotos']],
+      body: h.meters.map((m, i) => ['', ivTxt(h, i), m.material || '', [m.desc, m.aiDesc ? '(IA) ' + m.aiDesc : ''].filter(Boolean).join('\n'),
+        m.recovery != null ? m.recovery + '%' : '', m.sample ? m.sample.id : '', photos.filter(p => p.meter === i).length]),
+      columnStyles: { 0: { cellWidth: 5 }, 3: { cellWidth: 75 }, 5: { fontStyle: 'bold', textColor: [198, 40, 40] } },
       didParseCell: d => { if (d.section === 'body' && d.column.index === 0) d.cell.styles.fillColor = this.rgb(h.meters[d.row.index].color); } });
     if (withPhotos && photos.length) {
       doc.addPage(); y = 16; doc.setFontSize(13); doc.setFont(undefined, 'bold'); doc.text('Registro fotográfico', M, y); y += 6;
@@ -100,7 +100,7 @@ const Export = {
         doc.addImage('data:image/jpeg;base64,' + d, 'JPEG', M + col * (cw + 4), y, cw, ch, undefined, 'FAST');
         doc.setFontSize(8); doc.setFont(undefined, 'normal');
         const m = h.meters[p.meter];
-        doc.text(p.meter < 0 ? 'Tela do GPS / geral' : `${p.meter}–${p.meter + 1} m ${m && m.material ? '· ' + m.material : ''}`, M + col * (cw + 4), y + ch + 4, { maxWidth: cw });
+        doc.text(p.meter < 0 ? 'Tela do GPS / geral' : `${ivTxt(h, p.meter)} ${m && m.material ? '· ' + m.material : ''}`, M + col * (cw + 4), y + ch + 4, { maxWidth: cw });
         col++; if (col === 3) { col = 0; y += ch + 10; }
       }
     }
@@ -124,15 +124,20 @@ const Export = {
         'Lat executada': h.execLat ?? '', 'Long executada': h.execLon ?? '', 'E executada': ue ? r2(ue.E) : '', 'N executada': ue ? r2(ue.N) : '',
         'Desvio (m)': r2(dev), 'Cota (m)': h.alt ?? '', 'Diâmetro (pol)': h.diameter, 'Diâmetro (mm)': r2(h.diameter * 25.4),
         'Método': h.method || '', 'Azimute (°)': h.azimuth ?? '', 'Inclinação (°)': h.dip ?? '',
-        'Profundidade (m)': h.meters.length, 'Início': dt(h.start), 'Término': dt(h.end),
-        'Tempo de serviço (h)': r2(sh), 'Produtividade (m/h)': sh ? r2(h.meters.length / sh) : '',
+        'Profundidade (m)': depthOf(h), 'Início': dt(h.start), 'Término': dt(h.end),
+        'Tempo de serviço (h)': r2(sh), 'Produtividade (m/h)': sh ? r2(depthOf(h) / sh) : '',
         'Supervisor': (t.supervisor && t.supervisor.name) || '', 'Equipe': (t.members || []).map(m => m.name + (m.role ? ` (${m.role})` : '')).join('; '),
+        'Amostras': h.meters.filter(m => m.sample).map(m => m.sample.id).join(', '),
         'Fotos': allPh.filter(p => p.holeId === h.id).length, 'Observações': h.notes || ''
       };
     });
-    const metros = holes.flatMap(h => h.meters.map((m, i) => ({ 'Furo': h.name, 'De (m)': i, 'Até (m)': i + 1, 'Material': m.material || '',
-      'Descrição': m.desc || '', 'Descrição IA': m.aiDesc || '', 'Recuperação (%)': m.recovery ?? '', 'Cor': m.color,
+    const metros = holes.flatMap(h => h.meters.map((m, i) => ({ 'Furo': h.name, 'De (m)': ivOf(h, i).de, 'Até (m)': ivOf(h, i).ate, 'Comprimento (m)': m.len ?? 1, 'Material': m.material || '',
+      'Descrição': m.desc || '', 'Descrição IA': m.aiDesc || '', 'Recuperação (%)': m.recovery ?? '', 'Amostra': m.sample ? m.sample.id : '', 'Cor': m.color,
       'Fotos': allPh.filter(p => p.holeId === h.id && p.meter === i).length })));
+    const amostras = holes.flatMap(h => h.meters.map((m, i) => m.sample ? { 'Amostra': m.sample.id, 'Furo': h.name, 'De (m)': ivOf(h, i).de, 'Até (m)': ivOf(h, i).ate,
+      'Comprimento (m)': m.len ?? 1, 'Tipo': m.sample.tipo || '', 'Data': m.sample.data ? new Date(m.sample.data + 'T12:00') : '', 'Peso (kg)': m.sample.peso ?? '',
+      'Material': m.material || '', 'Observação': m.sample.obs || '',
+      'Lat': h.execLat ?? h.planLat ?? h.lat, 'Long': h.execLon ?? h.planLon ?? h.lon } : null).filter(Boolean));
     const equipe = holes.flatMap(h => { const t = h.team || { supervisor: {}, members: [] }; return [
       { 'Furo': h.name, 'Função': 'Supervisor', 'Nome': t.supervisor.name || '' },
       ...(t.members || []).map(m => ({ 'Furo': h.name, 'Função': m.role || 'Membro', 'Nome': m.name || '' }))]; });
@@ -152,7 +157,7 @@ const Export = {
     };
     const c7 = '0.0000000';
     add(furos, 'Furos', { 'Lat planejada': c7, 'Long planejada': c7, 'Lat executada': c7, 'Long executada': c7, 'E planejada': '0.00', 'N planejada': '0.00', 'E executada': '0.00', 'N executada': '0.00', 'Desvio (m)': '0.00', 'Início': 'dd/mm/yyyy hh:mm', 'Término': 'dd/mm/yyyy hh:mm' });
-    add(metros, 'Metros'); add(equipe, 'Equipe'); add(diario, 'Diário', { 'Data': 'dd/mm/yyyy' });
+    add(metros, 'Metros'); add(amostras, 'Amostras', { 'Data': 'dd/mm/yyyy', 'Lat': '0.0000000', 'Long': '0.0000000' }); add(equipe, 'Equipe'); add(diario, 'Diário', { 'Data': 'dd/mm/yyyy' });
     const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array', cellDates: true });
     return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   },
@@ -166,15 +171,46 @@ const Export = {
     zip.file('furos.json', JSON.stringify({ tipo: 'furos-pacote', v: 1, enviado: new Date().toISOString(), holes, photos }));
     return zip.generateAsync({ type: 'blob', compression: 'STORE' });
   },
-  // Resumo em texto (para colar no WhatsApp)
+  // Produção do dia: usa o Diário de hoje; se não houver, soma os intervalos cadastrados hoje
+  dayInfo(h, day) {
+    const logs = (h.log || []).filter(d => d.date === day);
+    if (logs.length) {
+      const prod = logs.reduce((s, d) => s + Math.max(0, (+d.ate || 0) - (+d.de || 0)), 0);
+      const ini = logs.map(d => d.hIni).filter(Boolean).sort()[0] || '', fim = logs.map(d => d.hFim).filter(Boolean).sort().pop() || '';
+      const de = Math.min(...logs.map(d => +d.de || 0)), ate = Math.max(...logs.map(d => +d.ate || 0));
+      return { prod, de, ate, ini, fim };
+    }
+    let de = null, ate = null, prod = 0, t0 = null, t1 = null;
+    h.meters.forEach((m, i) => { if (m.created && new Date(m.created).toISOString().slice(0, 10) === day) {
+      const v = ivOf(h, i); prod += v.ate - v.de; de = de == null ? v.de : Math.min(de, v.de); ate = ate == null ? v.ate : Math.max(ate, v.ate);
+      t0 = t0 == null ? m.created : Math.min(t0, m.created); t1 = t1 == null ? m.created : Math.max(t1, m.created); } });
+    const hhmm = t => t ? new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+    return { prod, de, ate, ini: hhmm(t0), fim: hhmm(t1) };
+  },
+  // Relatório em texto para o WhatsApp
   summaryText(holes) {
-    return holes.map(h => {
+    const day = new Date().toISOString().slice(0, 10), dBR = new Date().toLocaleDateString('pt-BR');
+    let total = 0;
+    const blocks = holes.map(h => {
+      const t = h.team || { supervisor: {}, members: [] }, di = this.dayInfo(h, day); total += di.prod;
       const loc = h.execLat != null ? [h.execLat, h.execLon, 'executada'] : [h.planLat ?? h.lat, h.planLon ?? h.lon, 'planejada'];
-      const u = Geo.latLonToUtm(loc[0], loc[1]);
-      return `*BBX* · *${h.name}* — ${h.status}\n📍 ${loc[0].toFixed(6)}, ${loc[1].toFixed(6)} (${loc[2]})\nUTM ${u.zone}${u.hem} E ${u.E.toFixed(0)} N ${u.N.toFixed(0)}\n` +
-        `Profundidade: ${h.meters.length} m · Ø ${h.diameter}"\nInício: ${this.fmtDT(h.start)} · Fim: ${this.fmtDT(h.end)}\n` +
-        `https://maps.google.com/?q=${loc[0].toFixed(6)},${loc[1].toFixed(6)}`;
-    }).join('\n\n');
+      const u = Geo.latLonToUtm(loc[0], loc[1]), am = h.meters.filter(m => m.sample).map(m => m.sample.id);
+      return [
+        `🕳 *Furo ${h.name}* — ${h.status}`,
+        `👷 Equipe: ${t.name || '—'}`,
+        `🧑‍💼 Responsável: ${(t.supervisor && t.supervisor.name) || '—'}`,
+        `📍 Local: ${h.local || '—'}`,
+        `🌐 Coordenadas (${loc[2]}): ${loc[0].toFixed(6)}, ${loc[1].toFixed(6)}`,
+        `     UTM ${u.zone}${u.hem}  E ${u.E.toFixed(0)}  N ${u.N.toFixed(0)}${h.alt != null ? `  ·  Cota ${h.alt} m` : ''}`,
+        `📏 Profundidade atual: ${fmtM(depthOf(h))} m  ·  Ø ${h.diameter}"`,
+        `⛏ Produção do dia: ${fmtM(di.prod)} m${di.de != null && di.prod ? ` (de ${fmtM(di.de)} a ${fmtM(di.ate)} m)` : ''}`,
+        `⏱ Início: ${di.ini || '—'}  ·  Fim: ${di.fim || '—'}`,
+        `🗓 Furo iniciado em ${this.fmtDT(h.start)}${h.end ? ' · concluído em ' + this.fmtDT(h.end) : ''}`,
+        am.length ? `🧪 Amostras: ${am.join(', ')}` : '',
+        `🗺 Localização: https://maps.google.com/?q=${loc[0].toFixed(6)},${loc[1].toFixed(6)}`
+      ].filter(Boolean).join('\n');
+    });
+    return `*BBX · Relatório diário de sondagem*\n📅 ${dBR}\n\n` + blocks.join('\n\n') + (holes.length > 1 ? `\n\n*Produção total do dia: ${fmtM(total)} m*` : '');
   },
   async shareText(text) {
     const P = window.Capacitor && Capacitor.Plugins;
@@ -190,7 +226,7 @@ const Export = {
       const safe = h.name.replace(/[^\w.-]+/g, '_');
       if (withPdf) { onStatus(`Relatório ${i + 1}/${holes.length}…`); zip.file(`Relatorios/Relatorio_${safe}.pdf`, await this.reportPDF(h, true)); }
       const ph = (await DB.photosOf(h.id)).sort((a, b) => a.meter - b.meter);
-      ph.forEach((p, k) => zip.file(`Fotos/${safe}/${p.meter < 0 ? 'tela-gps' : `${p.meter}-${p.meter + 1}m`}_${k + 1}.jpg`, p.blob));
+      ph.forEach((p, k) => zip.file(`Fotos/${safe}/${p.meter < 0 ? 'tela-gps' : ivTxt(h, p.meter).replace(/[ m]/g, '').replace('–', '-') + 'm'}_${k + 1}.jpg`, p.blob));
     }
     onStatus('Compactando…');
     return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });

@@ -179,3 +179,13 @@ main{top:var(--hb)!important}
 .three-tools.min > *:not(#btn-3d-opts){display:none}
 #btn-3d-opts{padding:6px 10px}
 .shot3d{bottom:255px}
+
+.msg3d{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);background:#000c;color:#fff;padding:14px 18px;border-radius:12px;max-width:86%;text-align:center;z-index:6;font-size:15px}
+.iso3d{position:absolute;right:10px;bottom:300px;z-index:5;font-size:13px}
+
+.samp-row{display:grid;grid-template-columns:28px 1fr;gap:6px 8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px;margin:6px 0}
+.samp-row.on{border-color:#e53935;background:#e5393514}
+.samp-row input[type=checkbox]{width:24px;height:24px}
+.samp-row .f{grid-column:2;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.tag-am{background:#e53935;color:#fff;border-radius:8px;padding:1px 7px;font-size:12px;font-weight:700;margin-left:4px}
+#side-tabs{overflow-x:auto}#side-tabs button{flex:0 0 auto;padding:10px 12px}

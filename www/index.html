@@ -39,6 +39,7 @@
       <button id="btn-layer" title="Trocar mapa base"><b>🛰</b><span>Camada</span></button>
       <button id="btn-contour" title="Curvas de nível"><b>〰</b><span>Curvas</span></button>
       <button id="btn-filter" title="Mostrar/ocultar furos"><b>👁</b><span>Filtro</span></button>
+      <button id="btn-map3d" title="Ver em 3D"><b>⛰</b><span>3D</span></button>
       <button id="btn-offline" title="Baixar mapa desta área"><b>⬇</b><span>Offline</span></button>
     </div>
     <div id="filter-pop" class="filter-pop" hidden>
@@ -55,10 +56,12 @@
     <div class="toolbar">
       <input id="list-search" type="search" placeholder="Buscar furo... (o envio usa a busca como filtro)">
       <label class="btn">📂 Abrir GTM/KML/KMZ/GPX/FIT<input id="file-import" type="file" accept="*/*" hidden></label>
+      <label class="btn">📥 Importar descrições (Excel)<input id="file-xls" type="file" accept=".xlsx,.xls,.csv,*/*" hidden></label>
+      <button id="btn-xls-model" class="btn ghost">📄 Modelo de planilha</button>
       <button id="btn-export-kml" class="btn ghost">Exportar KML</button>
       <button id="btn-export-gpx" class="btn ghost">Exportar GPX</button>
       <button id="btn-send-all" class="btn">📤 Enviar furos (Bluetooth/WhatsApp)</button>
-      <button id="btn-send-txt" class="btn ghost">💬 Resumo</button>
+      <button id="btn-send-txt" class="btn ghost">💬 Relatório WhatsApp</button>
       <button id="btn-export-xlsx" class="btn">📊 Planilha Excel</button>
       <button id="btn-export-fin" class="btn">🗜 Exportar finalizados (ZIP)</button>
       <button id="btn-export-csv" class="btn ghost">CSV</button>
@@ -87,6 +90,8 @@
       <span id="status-3d"></span>
     </div>
     <div id="legend3d" class="legend3d"></div>
+    <div id="msg3d" class="msg3d" hidden></div>
+    <button id="btn-3d-iso" class="btn iso3d">📐 Exportar isométrico</button>
     <div class="orbit-pad" id="orbit-pad">
       <button data-o="up" title="Inclinar para cima">▲</button>
       <button data-o="left" title="Girar à esquerda">⟲</button><button data-o="home" title="Visão geral">⌂</button><button data-o="right" title="Girar à direita">⟳</button>
@@ -102,8 +107,13 @@
       <h3>Inteligência artificial (precisa de internet)</h3>
       <p class="mut">Usada para ler a foto da tela do GPS e descrever o material das fotos. Sem internet, a tela do GPS é lida no próprio celular (OCR) e as descrições ficam pendentes até a conexão voltar.</p>
       <label>Serviço de IA
-        <select id="set-prov"><option value="openai">ChatGPT (OpenAI)</option><option value="claude">Claude (Anthropic)</option></select></label>
-      <div id="prov-openai">
+        <select id="set-prov"><option value="gemini">Gemini (Google AI Studio)</option><option value="openai">ChatGPT (OpenAI)</option><option value="claude">Claude (Anthropic)</option></select></label>
+      <div id="prov-gemini">
+        <label>Chave do Google AI Studio (aistudio.google.com/api-keys) <input id="set-gkey" type="password" placeholder="cole a chave aqui"></label>
+        <label>Modelo do Gemini <input id="set-gmodel" value="gemini-3.8-flash"></label>
+        <p class="mut">A chave fica salva só neste celular. Pode trocar quando quiser.</p>
+      </div>
+      <div id="prov-openai" hidden>
         <label>Chave da API da OpenAI (platform.openai.com → API keys) <input id="set-okey" type="password" placeholder="sk-..."></label>
         <label>Modelo do ChatGPT <input id="set-omodel" value="gpt-4o-mini"></label>
         <p class="mut">A assinatura do chatgpt.com (Plus) não serve aqui: o app precisa de uma chave da API da OpenAI, que é paga por uso (centavos por foto).</p>
@@ -126,6 +136,9 @@
       <p class="mut">Mapas e relevo já vistos ficam guardados no celular. Use "⬇ Offline" no mapa para baixar uma área antes de ir a campo. <span id="tile-count"></span></p>
       <button id="btn-clear-tiles" class="btn ghost">Apagar mapas guardados</button>
 
+      <h3>Amostras</h3>
+      <label>Prefixo do número da amostra <input id="set-sprefix" value="AM-" placeholder="AM-"></label>
+      <p class="mut">A numeração segue em sequência em todos os furos (ex.: AM-0001, AM-0002…). Pode ser editada em cada amostra.</p>
       <h3>Equipe padrão</h3>
       <p class="mut">Pode ser carregada em qualquer furo na aba Equipe.</p>
       <div id="default-team"></div>
@@ -164,6 +177,7 @@
   <div class="tabs" id="side-tabs">
     <button data-tab="dados" class="active">Dados</button>
     <button data-tab="metros">Metros</button>
+    <button data-tab="amostras">🧪 Amostras</button>
     <button data-tab="equipe">Equipe</button>
     <button data-tab="diario">Diário</button>
     <button data-tab="relatorio">Relatório</button>
@@ -215,6 +229,7 @@
 <script src="contour.js"></script>
 <script src="ai.js"></script>
 <script src="export.js"></script>
+<script src="xlsimport.js"></script>
 <script src="app.js"></script>
 <script type="module" src="viewer3d.js"></script>
 </body>

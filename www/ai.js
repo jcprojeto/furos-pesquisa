@@ -22,9 +22,25 @@ Extraia os dados do ponto/waypoint mostrado. Converta para graus decimais WGS84 
 Se a coordenada estiver em UTM, informe também zona, hemisfério, E e N.
 Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null,"lon":número ou null,"utm":{"zona":número,"hemisferio":"S|N","e":número,"n":número} ou null,"altitude":número em metros ou null,"data":"texto da data/hora ou null","precisao":"texto ou null","observacao":"qualquer outro dado útil ou null"}`,
 
-  async prov() { return (await DB.get('aiProv')) || 'openai'; },
-  async key() { return (await this.prov()) === 'openai' ? ((await DB.get('openaiKey')) || '') : ((await DB.get('apiKey')) || ''); },
-  async model() { return (await this.prov()) === 'openai' ? ((await DB.get('openaiModel')) || 'gpt-4o-mini') : ((await DB.get('aiModel')) || 'claude-sonnet-5-5'); },
+  async prov() { return (await DB.get('aiProv')) || 'gemini'; },
+  async key() { const p = await this.prov(); return (await DB.get({ gemini: 'geminiKey', openai: 'openaiKey', claude: 'apiKey' }[p])) || ''; },
+  async model() {
+    const p = await this.prov();
+    if (p === 'gemini') return (await DB.get('geminiModel')) || 'gemini-3.8-flash';
+    if (p === 'openai') return (await DB.get('openaiModel')) || 'gpt-4o-mini';
+    return (await DB.get('aiModel')) || 'claude-sonnet-5-5';
+  },
+  // Gemini (Google AI Studio)
+  async askGemini(b64, prompt, key, model) {
+    const parts = [{ text: prompt }]; if (b64) parts.push({ inline_data: { mime_type: 'image/jpeg', data: b64 } });
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: { maxOutputTokens: 1024 } })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error((j.error && j.error.message) || ('Erro ' + r.status));
+    return ((j.candidates || [])[0]?.content?.parts || []).map(p => p.text || '').join('');
+  },
   // ChatGPT (API da OpenAI)
   async askOpenAI(b64, prompt, key, model) {
     const r = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -54,8 +70,10 @@ Responda SOMENTE com JSON: {"nome":"nome do ponto ou null","lat":número ou null
     const key = await this.key();
     if (!key) throw new Error('Configure a chave da IA em Ajustes');
     if (!this.online()) throw new Error('Sem internet');
-    if ((await this.prov()) === 'openai') {
-      const txt = await this.askOpenAI(await this.toBase64(blob), prompt, key, await this.model());
+    const prov = await this.prov();
+    if (prov === 'openai' || prov === 'gemini') {
+      const b64 = await this.toBase64(blob);
+      const txt = prov === 'gemini' ? await this.askGemini(b64, prompt, key, await this.model()) : await this.askOpenAI(b64, prompt, key, await this.model());
       const m = txt.match(/\{[\s\S]*\}/); if (!m) throw new Error('Resposta da IA sem dados'); return JSON.parse(m[0]);
     }
     const r = await fetch('https://api.anthropic.com/v1/messages', {

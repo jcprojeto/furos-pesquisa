@@ -18,6 +18,8 @@ L.TileLayer.Cached = L.TileLayer.extend({
   }
 });
 
+window.addEventListener('error', e => { try { toast('Erro: ' + (e.message || e), 6000); } catch { } });
+window.addEventListener('unhandledrejection', e => { try { toast('Erro: ' + ((e.reason && e.reason.message) || e.reason), 6000); } catch { } });
 const App = window.App = {
   filt: { plan: true, exec: true, canc: true }, holes: [], current: null, tab: 'dados', markers: {}, trackLayers: {}, gps: null, fixes: [], tapMode: false, urls: [],
   cfg: { avg: 15, maxAcc: 30 },
@@ -58,6 +60,7 @@ const App = window.App = {
   show(v) {
     $('#view-title').textContent = { map: 'Mapa', list: 'Furos', photos: 'Fotos', '3d': '3D', settings: 'Ajustes' }[v];
     this.toggleNav(false); this.hideInfo();
+    if (innerWidth < 700 && $('#side').classList.contains('open')) this.closeSide();
     document.querySelectorAll('#sidenav button[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === v));
     document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
     if (v === 'map') setTimeout(() => this.map.invalidateSize(), 50);
@@ -307,9 +310,10 @@ const App = window.App = {
         ${this.deviation(h) != null ? `<tr><td>Desvio do projeto</td><td>${this.deviation(h).toFixed(1)} m</td></tr>` : ''}
         <tr><td>Data de início</td><td>${Export.fmtDT(h.start)}</td></tr>
         <tr><td>Data final</td><td>${Export.fmtDT(h.end)}</td></tr>
-        <tr><td>Profundidade</td><td>${h.meters.length} m · Ø ${h.diameter}"</td></tr>
+        <tr><td>Profundidade</td><td>${fmtM(depthOf(h))} m · Ø ${h.diameter}"</td></tr>
         <tr><td>Supervisor</td><td>${esc(h.team.supervisor.name) || '—'}</td></tr>
-        ${m ? `<tr><td>Metro selecionado</td><td><b style="color:${m.color}">■</b> ${meter}–${meter + 1} m · ${esc(m.material) || 'sem material'}</td></tr>` : ''}
+        <tr><td>Amostras</td><td>${h.meters.filter(x => x.sample).map(x => esc(x.sample.id)).join(', ') || '—'}</td></tr>
+        ${m ? `<tr><td>Intervalo selecionado</td><td><b style="color:${m.color}">■</b> ${ivTxt(h, meter)} · ${esc(m.material) || 'sem material'}${m.sample ? ' · 🧪 ' + esc(m.sample.id) : ''}</td></tr>` : ''}
         ${h.status === 'Cancelado' && h.cancelReason ? `<tr><td>Motivo</td><td>${esc(h.cancelReason)}</td></tr>` : ''}
       </table>
       <button class="btn" id="ic-open" style="width:100%;margin-top:10px">Abrir furo completo</button>
@@ -357,7 +361,7 @@ const App = window.App = {
   async renderSide(openMeter = null) {
     document.querySelectorAll('#side-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === this.tab));
     this.freeUrls();
-    const fn = { dados: 'tabDados', metros: 'tabMetros', equipe: 'tabEquipe', diario: 'tabDiario', relatorio: 'tabRelatorio' }[this.tab];
+    const fn = { dados: 'tabDados', metros: 'tabMetros', amostras: 'tabAmostras', equipe: 'tabEquipe', diario: 'tabDiario', relatorio: 'tabRelatorio' }[this.tab];
     await this[fn](openMeter);
   },
 
@@ -366,6 +370,7 @@ const App = window.App = {
     const diams = [2, 2.5, 3, 3.5, 4, 4.5, 5, 6, 8, 10, 12];
     b.innerHTML = `
       <label>Nome do furo <input id="f-name" value="${esc(h.name)}"></label>
+      <label>Local (fazenda / área / alvo) <input id="f-local" value="${esc(h.local)}" placeholder="Ex.: Fazenda Boa Vista - Alvo 2"></label>
       ${['plan', 'exec'].map(k => { const la = h[k + 'Lat'], lo = h[k + 'Lon'], uu = la != null ? Geo.latLonToUtm(la, lo) : null;
         return `<div class="card"><b>${k === 'plan' ? '📐 Coordenada planejada' : '✅ Coordenada executada'}</b>
         <div class="grid2"><label>Latitude <input data-c="${k}Lat" type="number" step="any" value="${la ?? ''}"></label>
@@ -395,7 +400,7 @@ const App = window.App = {
       ${h.status === 'Cancelado' ? `<p class="mut">🚫 Cancelado${h.cancelReason ? ': ' + esc(h.cancelReason) : ''}</p>` : ''}
       <div class="row" style="margin-top:14px">${h.status === 'Cancelado' ? '<button class="btn ghost" id="b-cancel">↩ Reativar furo</button>' : '<button class="btn ghost" id="b-cancel">🚫 Cancelar furo</button>'}<button class="btn red" id="b-del">🗑 Apagar furo</button></div>`;
     const bind = (id, k, f = v => v) => $(id).onchange = e => { h[k] = f(e.target.value); this.save(); if (k === 'name') $('#side-title').textContent = h.name; if (k === 'lat' || k === 'lon') this.renderSide(); };
-    bind('#f-name', 'name', v => v.trim() || h.name);
+    bind('#f-name', 'name', v => v.trim() || h.name); bind('#f-local', 'local', v => v.trim());
     b.querySelectorAll('[data-c]').forEach(inp => inp.onchange = async () => {
       const k = inp.dataset.c, kind = k.slice(0, 4), la = b.querySelector(`[data-c=${kind}Lat]`).value, lo = b.querySelector(`[data-c=${kind}Lon]`).value;
       if (la === '' && lo === '') { h[kind + 'Lat'] = h[kind + 'Lon'] = null; if (h.execLat == null && h.planLat == null) return toast('O furo precisa de ao menos uma coordenada'); this.setLoc(h, kind === 'plan' ? 'exec' : 'plan', h.lat, h.lon); }
@@ -416,7 +421,7 @@ const App = window.App = {
       try { const p = await this.gpsAverage(); this.setLoc(h, 'exec', p.lat, p.lon); if (p.alt != null) h.alt = p.alt; if (!h.start) h.start = nowLocal(); await this.save(); this.renderSide(); toast(`Local atualizado (±${Math.round(p.acc)} m)`); } catch (e) { toast(e.message); }
     };
     $('#b-goto').onclick = () => { this.show('map'); this.map.setView([h.lat, h.lon], 18); };
-    $('#b-3d').onclick = () => { this.closeSide(); $('#sel-3d-hole').value = h.id; this.show('3d'); Viewer3D.build(); };
+    $('#b-3d').onclick = () => { this.closeSide(); $('#sel-3d-hole').value = h.id; Viewer3D.built = false; this.show('3d'); };
     $('#b-cancel').onclick = async () => {
       if (h.status === 'Cancelado') { h.status = h.prevStatus || 'Em andamento'; h.cancelReason = ''; }
       else { const r = prompt(`Cancelar o furo ${h.name}? Informe o motivo (opcional):`, ''); if (r === null) return; h.prevStatus = h.status; h.status = 'Cancelado'; h.cancelReason = r; }
@@ -431,8 +436,9 @@ const App = window.App = {
   async tabMetros(openMeter) {
     const h = this.current, b = $('#side-body');
     const photos = await DB.photosOf(h.id);
-    b.innerHTML = `<p class="mut">Profundidade: <b>${h.meters.length} m</b> · Toque no metro para abrir. Fotos de material são descritas pela IA quando houver internet.</p><div id="meters"></div>
-      <div class="row" style="margin-top:8px"><button class="btn" id="b-addm">+ 1 metro</button><button class="btn ghost" id="b-addn">+ Vários metros</button></div>`;
+    b.innerHTML = `<p class="mut">Profundidade: <b>${fmtM(depthOf(h))} m</b> · Toque no intervalo para abrir. Fotos de material são descritas pela IA quando houver internet.</p><div id="meters"></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="b-addm">+ 1 metro</button><button class="btn ghost" id="b-addn">+ Vários metros</button><button class="btn" id="b-addcm">+ Por centímetro</button></div>
+      <div class="row" style="margin-top:8px"><label class="btn ghost">📥 Importar intervalos do Excel<input id="b-xls" type="file" accept=".xlsx,.xls,.csv,*/*" hidden></label></div>`;
     const mw = $('#meters');
     h.meters.forEach((m, i) => {
       const ph = photos.filter(p => p.meter === i);
@@ -443,12 +449,13 @@ const App = window.App = {
             <br><button class="btn sm" data-useai="${p.id}" style="margin-top:6px">Usar no metro</button></div>`
         : `<div class="ai-box pend">⏳ Descrição da IA pendente — será feita quando houver internet.</div>`).join('');
       d.innerHTML = `
-        <div class="meter-h"><span class="sw" style="background:${m.color}"></span><b>${i}–${i + 1} m</b> <span class="mt">${esc(m.material)}</span><span class="cnt">📷 ${ph.length}</span></div>
+        <div class="meter-h"><span class="sw" style="background:${m.color}"></span><b>${ivTxt(h, i)}</b> <span class="mt">${esc(m.material)}</span>${m.sample ? `<span class="tag-am">🧪 ${esc(m.sample.id)}</span>` : ''}<span class="cnt">📷 ${ph.length}</span></div>
         <div class="meter-b">
           <div class="grid2">
             <label>Material <input data-k="material" list="mats" value="${esc(m.material)}" placeholder="Ex.: Saprolito"></label>
             <label>Cor no 3D <input data-k="color" type="color" value="${m.color}"></label>
           </div>
+          <label>Comprimento do intervalo (cm) <input data-k="lenCm" type="number" min="1" max="500" step="1" value="${Math.round((m.len ?? 1) * 100)}"></label>
           <label>Descrição <textarea data-k="desc" rows="2">${esc(m.desc)}</textarea></label>
           ${m.aiDesc ? `<p class="mut">🤖 ${esc(m.aiDesc)}</p>` : ''}
           <label>Recuperação (%) <input data-k="recovery" type="number" min="0" max="100" value="${m.recovery ?? ''}"></label>
@@ -458,11 +465,12 @@ const App = window.App = {
             <label class="btn sm">📷 Câmera<input type="file" accept="image/*" capture="environment" data-add="${i}" hidden></label>
             <label class="btn sm ghost">🖼 Galeria<input type="file" accept="image/*" multiple data-add="${i}" hidden></label>
             ${ph.length ? `<button class="btn sm ghost" data-redo="${i}">🤖 Descrever com IA</button>` : ''}
-            ${i === h.meters.length - 1 ? `<button class="btn sm red" data-delm="${i}">Remover metro</button>` : ''}
+            ${i === h.meters.length - 1 ? `<button class="btn sm red" data-delm="${i}">Remover intervalo</button>` : ''}
           </div>
         </div>`;
       d.querySelector('.meter-h').onclick = () => d.classList.toggle('open');
-      d.querySelectorAll('[data-k]').forEach(inp => inp.onchange = () => {
+      d.querySelectorAll('[data-k]').forEach(inp => inp.onchange = async () => {
+        if (inp.dataset.k === 'lenCm') { const cm = Math.round(+inp.value); if (!(cm > 0)) return; m.len = cm / 100; await this.save(); return this.renderSide(i); }
         m[inp.dataset.k] = inp.type === 'number' ? (inp.value === '' ? null : +inp.value) : inp.value;
         if (inp.dataset.k === 'color') d.querySelector('.sw').style.background = inp.value;
         if (inp.dataset.k === 'material') d.querySelector('.mt').textContent = inp.value;
@@ -472,6 +480,12 @@ const App = window.App = {
     });
     mw.insertAdjacentHTML('beforeend', `<datalist id="mats">${['Solo orgânico', 'Laterita / canga', 'Saprolito granítico/gnáissico (saibro)', 'Saprolito de máfica/ultramáfica', 'Saprolito de xisto/filito', 'Saprolito de rocha sedimentar', 'Saprolito fragmentário (saprock)', 'Saprolito argiloso', 'Saprolito arenoso', 'Saprolito mineralizado / laterítico', 'Rocha alterada', 'Rocha sã'].map(x => `<option>${x}</option>`).join('')}</datalist>`);
     $('#b-addm').onclick = () => this.addMeters(1);
+    $('#b-xls').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) this.importDescriptions(f, h.name); };
+    $('#b-addcm').onclick = () => {
+      const v = prompt('Quantos centímetros tem este intervalo? (ex.: 35 para o final do furo que não completou 1 metro)', '50');
+      const cm = Math.round(+String(v || '').replace(',', '.')); if (!(cm > 0 && cm <= 500)) return;
+      this.addMeters(1, cm / 100);
+    };
     $('#b-addn').onclick = () => { const n = parseInt(prompt('Quantos metros adicionar?', '5')); if (n > 0) this.addMeters(n); };
     b.querySelectorAll('input[data-add]').forEach(inp => inp.onchange = () => this.addPhotos(+inp.dataset.add, inp.files));
     b.querySelectorAll('[data-delph]').forEach(x => x.onclick = async ev => {
@@ -487,15 +501,15 @@ const App = window.App = {
       catch (e) { busy(false); alert('IA: ' + e.message); }
     });
     b.querySelectorAll('[data-delm]').forEach(x => x.onclick = async () => {
-      const mi = +x.dataset.delm; if (!confirm(`Remover o metro ${mi}–${mi + 1} e suas fotos?`)) return;
+      const mi = +x.dataset.delm; if (!confirm(`Remover o intervalo ${ivTxt(h, mi)} e suas fotos?`)) return;
       for (const p of photos.filter(p => p.meter === mi)) await DB.delPhoto(p.id);
       h.meters.splice(mi, 1); await this.save(); this.renderSide();
     });
     if (openMeter != null) setTimeout(() => mw.children[openMeter] && mw.children[openMeter].scrollIntoView({ behavior: 'smooth', block: 'center' }), 60);
   },
-  async addMeters(n) {
+  async addMeters(n, len = 1) {
     const h = this.current;
-    for (let k = 0; k < n; k++) { const i = h.meters.length; h.meters.push({ material: '', desc: '', color: meterColor(i), recovery: null }); }
+    for (let k = 0; k < n; k++) { const i = h.meters.length; h.meters.push({ material: '', desc: '', color: meterColor(i), recovery: null, len, created: Date.now() }); }
     await this.save(); this.renderSide(h.meters.length - 1);
   },
   async addPhotos(mi, files) {
@@ -518,7 +532,7 @@ const App = window.App = {
     m.aiDesc = [p.ai.cor, p.ai.textura, p.ai.descricao].filter(Boolean).join('. ');
     if (this.current && this.current.id === h.id) { await this.save(); if (this.tab === 'metros') this.renderSide(p.meter); }
     else await DB.putHole(h);
-    if (auto) toast(`🤖 IA: ${p.ai.material} (${p.meter}–${p.meter + 1} m)`);
+    if (auto) toast(`🤖 IA: ${p.ai.material} (${ivTxt(h, p.meter)})`);
   },
   shrink(file, max = 1920) {
     return new Promise(res => {
@@ -531,6 +545,38 @@ const App = window.App = {
     });
   },
   viewPhoto(src) { $('#viewer-img').src = src; $('#viewer').hidden = false; },
+
+  // ---- Amostras: o geólogo escolhe quais intervalos serão amostrados ----
+  async nextSampleId() {
+    const pre = (await DB.get('samplePrefix')) ?? 'AM-'; let max = 0;
+    for (const h of await DB.allHoles()) for (const m of h.meters || []) if (m.sample && m.sample.id && m.sample.id.startsWith(pre)) { const n = parseInt(m.sample.id.slice(pre.length)); if (n > max) max = n; }
+    for (const m of this.current.meters) if (m.sample && m.sample.id && m.sample.id.startsWith(pre)) { const n = parseInt(m.sample.id.slice(pre.length)); if (n > max) max = n; }
+    return pre + String(max + 1).padStart(4, '0');
+  },
+  async tabAmostras() {
+    const h = this.current, b = $('#side-body'), n = h.meters.filter(m => m.sample).length;
+    if (!h.meters.length) { b.innerHTML = '<p class="mut">Cadastre os intervalos na aba Metros primeiro.</p>'; return; }
+    b.innerHTML = `<div class="stat"><div>Amostras neste furo<b>${n}</b></div><div>Intervalos<b>${h.meters.length}</b></div></div>
+      <p class="mut">Marque os intervalos que serão amostrados. O número da amostra é preenchido automaticamente e pode ser alterado.</p><div id="samps"></div>`;
+    const w = $('#samps');
+    h.meters.forEach((m, i) => {
+      const s = m.sample, r = document.createElement('div'); r.className = 'samp-row' + (s ? ' on' : '');
+      r.innerHTML = `<input type="checkbox" ${s ? 'checked' : ''}><div><b>${ivTxt(h, i)}</b> <span class="mut">${esc(m.material) || 'sem material'}</span></div>
+        ${s ? `<div class="f"><label>Nº da amostra <input data-s="id" value="${esc(s.id)}"></label>
+        <label>Tipo <input data-s="tipo" list="stypes" value="${esc(s.tipo)}"></label>
+        <label>Data <input data-s="data" type="date" value="${s.data || ''}"></label>
+        <label>Peso (kg) <input data-s="peso" type="number" step="0.1" value="${s.peso ?? ''}"></label>
+        <label style="grid-column:1/3">Observação <input data-s="obs" value="${esc(s.obs)}"></label></div>` : ''}`;
+      r.querySelector('input[type=checkbox]').onchange = async e => {
+        if (e.target.checked) m.sample = { id: await this.nextSampleId(), tipo: 'Amostra de trado', data: new Date().toISOString().slice(0, 10), peso: null, obs: '' };
+        else { if (!confirm(`Desmarcar a amostra ${m.sample.id} do intervalo ${ivTxt(h, i)}?`)) { e.target.checked = true; return; } m.sample = null; }
+        await this.save(); this.renderSide();
+      };
+      r.querySelectorAll('[data-s]').forEach(inp => inp.onchange = async () => { m.sample[inp.dataset.s] = inp.type === 'number' ? (inp.value === '' ? null : +inp.value) : inp.value; await this.save(); });
+      w.appendChild(r);
+    });
+    w.insertAdjacentHTML('beforeend', '<datalist id="stypes"><option>Amostra de trado</option><option>Amostra composta</option><option>Amostra de canal</option><option>Duplicata</option><option>Branco</option><option>Padrão</option></datalist>');
+  },
 
   // ---- Equipe ----
   teamForm(t, prefix) {
@@ -554,8 +600,9 @@ const App = window.App = {
   },
   async tabEquipe() {
     const h = this.current, b = $('#side-body');
-    b.innerHTML = `<div class="row" style="margin-bottom:6px"><button class="btn sm ghost" id="t-load">Carregar equipe padrão</button><button class="btn sm ghost" id="t-copy">Copiar de outro furo</button><button class="btn sm ghost" id="t-savedef">Salvar como padrão</button></div>` + this.teamForm(h.team, 'tm');
+    b.innerHTML = `<label>Nome da equipe <input id="t-name" value="${esc(h.team.name)}" placeholder="Ex.: Equipe 1"></label><div class="row" style="margin-bottom:6px"><button class="btn sm ghost" id="t-load">Carregar equipe padrão</button><button class="btn sm ghost" id="t-copy">Copiar de outro furo</button><button class="btn sm ghost" id="t-savedef">Salvar como padrão</button></div>` + this.teamForm(h.team, 'tm');
     this.bindTeam(b, h.team, 'tm', () => this.save(), () => this.renderSide());
+    $('#t-name').onchange = e => { h.team.name = e.target.value.trim(); this.save(); };
     $('#t-load').onclick = async () => { const d = await DB.get('defaultTeam'); if (!d) return toast('Nenhuma equipe padrão salva (Ajustes)'); h.team = JSON.parse(JSON.stringify(d)); await this.save(); this.renderSide(); };
     $('#t-savedef').onclick = async () => { await DB.set('defaultTeam', JSON.parse(JSON.stringify(h.team))); toast('Equipe padrão salva'); };
     $('#t-copy').onclick = async () => {
@@ -570,7 +617,7 @@ const App = window.App = {
   // ---- Diário de serviço ----
   async tabDiario() {
     const h = this.current, b = $('#side-body'), sh = Export.serviceHours(h);
-    b.innerHTML = `<div class="stat"><div>Tempo de serviço<b>${Export.hours(sh)}</b></div><div>Profundidade<b>${h.meters.length} m</b></div></div>
+    b.innerHTML = `<div class="stat"><div>Tempo de serviço<b>${Export.hours(sh)}</b></div><div>Profundidade<b>${fmtM(depthOf(h))} m</b></div></div>
       <p class="mut">Registre cada dia de trabalho. O tempo de serviço é a soma dos dias (fim − início − paradas). Sem diário, usa Início/Término da aba Dados.</p>
       <div id="log"></div><button class="btn" id="l-add">+ Adicionar dia</button>`;
     const lw = $('#log');
@@ -587,7 +634,7 @@ const App = window.App = {
     });
     $('#l-add').onclick = async () => {
       const last = h.log[h.log.length - 1];
-      h.log.push({ date: new Date().toISOString().slice(0, 10), hIni: '07:00', hFim: '17:00', pausa: 1, de: last ? last.ate : 0, ate: h.meters.length, obs: '' });
+      h.log.push({ date: new Date().toISOString().slice(0, 10), hIni: '07:00', hFim: '17:00', pausa: 1, de: last ? last.ate : 0, ate: depthOf(h), obs: '' });
       await this.save(); this.renderSide();
     };
   },
@@ -597,16 +644,17 @@ const App = window.App = {
     const h = this.current, b = $('#side-body'), sh = Export.serviceHours(h), ph = await DB.photosOf(h.id), t = h.team;
     b.innerHTML = `<div class="stat">
         <div>Início<b>${Export.fmtDT(h.start)}</b></div><div>Término<b>${Export.fmtDT(h.end)}</b></div>
-        <div>Profundidade<b>${h.meters.length} m</b></div><div>Tempo de serviço<b>${Export.hours(sh)}</b></div>
+        <div>Profundidade<b>${fmtM(depthOf(h))} m</b></div><div>Tempo de serviço<b>${Export.hours(sh)}</b></div>
         <div>Diâmetro<b>${h.diameter}"</b></div><div>Fotos<b>${ph.length}</b></div></div>
       <p class="mut">Supervisor: ${esc(t.supervisor.name) || '—'} · Equipe: ${t.members.length} pessoa(s) · Status: ${esc(h.status)}</p>
       <div class="row"><button class="btn" id="r-pdf">📄 Relatório PDF (com fotos)</button><button class="btn ghost" id="r-pdf2">PDF sem fotos</button></div>
-      <div class="row" style="margin-top:8px"><button class="btn" id="r-send">📤 Enviar p/ outro celular</button><button class="btn ghost" id="r-txt">💬 Resumo WhatsApp</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="r-iso">📐 Isométrico 3D</button><button class="btn" id="r-send">📤 Enviar p/ outro celular</button><button class="btn ghost" id="r-txt">💬 Relatório WhatsApp</button></div>
       <div class="row" style="margin-top:8px"><button class="btn ghost" id="r-kml">KML deste furo</button><button class="btn" id="r-xlsx">📊 Planilha Excel</button><button class="btn ghost" id="r-csv">CSV</button></div>
       <p class="mut">No celular abre o menu Compartilhar: salve em Arquivos/Drive ou envie por WhatsApp/e-mail.</p>`;
     const pdf = async ph => { busy('Gerando relatório…'); try { const blob = await Export.reportPDF(h, ph); busy(false); await Export.share(`Relatorio_${h.name}.pdf`, blob); } catch (e) { busy(false); alert('Erro: ' + e.message); } };
     $('#r-pdf').onclick = () => pdf(true); $('#r-pdf2').onclick = () => pdf(false);
     $('#r-kml').onclick = () => Export.text(`${h.name}.kml`, Geo.toKML([h]), 'application/vnd.google-earth.kml+xml');
+    $('#r-iso').onclick = async () => { this.closeSide(); $('#sel-3d-hole').value = h.id; Viewer3D.built = false; this.show('3d'); await Viewer3D.build(); Viewer3D.isometric(); };
     $('#r-send').onclick = () => this.shareHoles([h], 'Furo_' + h.name);
     $('#r-txt').onclick = () => Export.shareText(Export.summaryText([h]));
     $('#r-xlsx').onclick = () => this.excel([h], 'Furo_' + h.name);
@@ -623,7 +671,7 @@ const App = window.App = {
   async renderList() {
     const q = $('#list-search').value.toLowerCase();
     $('#hole-list').innerHTML = this.holes.filter(h => h.name.toLowerCase().includes(q)).map(h => `
-      <div class="hole-card"><div><b>${esc(h.name)}</b> <small>${esc(h.status)} · Ø ${h.diameter}" · ${h.meters.length} m · ${Export.fmtDT(h.start)}</small><small>${h.lat.toFixed(6)}, ${h.lon.toFixed(6)}</small></div>
+      <div class="hole-card"><div><b>${esc(h.name)}</b> <small>${esc(h.status)} · Ø ${h.diameter}" · ${fmtM(depthOf(h))} m · ${Export.fmtDT(h.start)}</small><small>${h.lat.toFixed(6)}, ${h.lon.toFixed(6)}</small></div>
       <div class="row"><button class="btn sm ghost" data-map="${h.id}">Mapa</button><button class="btn sm" data-open="${h.id}">Abrir</button></div></div>`).join('')
       || '<p class="mut">Nenhum furo. Salve no mapa ou abra um arquivo GTM/KML/KMZ/GPX/FIT.</p>';
     document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => this.openHole(b.dataset.open));
@@ -645,7 +693,7 @@ const App = window.App = {
       g.insertAdjacentHTML('beforeend', `<div class="ph-group">${esc(n)} (${ps.length})</div>`);
       ps.sort((a, b) => a.meter - b.meter).forEach(p => {
         const d = document.createElement('div'); d.className = 'ph';
-        const lab = p.meter < 0 ? 'Tela do GPS' : `${p.meter}–${p.meter + 1} m${p.ai ? ' · ' + p.ai.material : ''}`;
+        const lab = p.meter < 0 ? 'Tela do GPS' : `${ivTxt(h, p.meter)}${p.ai ? ' · ' + p.ai.material : ''}`;
         d.innerHTML = `<img src="${this.url(p.blob)}"><div>${esc(n)} · ${esc(lab)}</div>`;
         d.querySelector('img').onclick = () => this.viewPhoto(d.querySelector('img').src);
         d.querySelector('div').onclick = () => this.openHole(h.id, p.meter >= 0 ? p.meter : null);
@@ -656,6 +704,48 @@ const App = window.App = {
   },
 
   // ---------- IMPORTAR ----------
+  // ---------- IMPORTAR DESCRIÇÕES DO EXCEL ----------
+  async importDescriptions(file, defaultHole) {
+    busy('Lendo planilha…');
+    try {
+      const data = XlsImport.parse(await XlsImport.read(file), defaultHole);
+      const names = Object.keys(data); busy(false);
+      if (!names.length) return alert('Nenhum intervalo encontrado na planilha.');
+      const plan = names.map(n => {
+        const ex = this.holes.find(h => h.name.toLowerCase() === n.toLowerCase()), H = data[n];
+        const d = H.intervals.length ? Math.max(...H.intervals.map(i => i.ate)) : 0;
+        return { n, ex, H, d, coords: ex ? null : XlsImport.coordsOf(H.meta) };
+      });
+      const skip = plan.filter(p => !p.ex && !p.coords), ok = plan.filter(p => p.ex || p.coords);
+      if (!ok.length) return alert('Nenhum furo da planilha existe no app e não há coordenadas para criá-los:\n' + skip.map(p => p.n).join(', '));
+      const hasData = ok.filter(p => p.ex && p.ex.meters.length);
+      const msg = `Planilha: ${ok.length} furo(s) com descrição\n\n` + ok.map(p => `• ${p.n}: ${p.H.intervals.length} intervalo(s), ${fmtM(p.d)} m${p.ex ? '' : ' (furo NOVO)'}`).join('\n') +
+        (hasData.length ? `\n\n⚠ ${hasData.length} furo(s) já têm intervalos — serão SUBSTITUÍDOS pelos da planilha (fotos ficam guardadas).` : '') +
+        (skip.length ? `\n\nIgnorados (não existem e sem coordenadas): ${skip.map(p => p.n).join(', ')}` : '') + '\n\nImportar?';
+      if (!confirm(msg)) return;
+      busy('Importando…');
+      const ids = [];
+      for (const p of ok) {
+        let h;
+        if (p.ex) h = this.migrate(await DB.getHole(p.ex.id));
+        else { h = this.makeHole({ name: p.n, lat: p.coords.lat, lon: p.coords.lon, alt: p.H.meta.cota ?? null }, 'exec'); h.start = ''; }
+        h.meters = XlsImport.toMeters(p.H.intervals);
+        if (p.H.meta.diam) h.diameter = p.H.meta.diam; if (p.H.meta.cota != null && h.alt == null) h.alt = p.H.meta.cota;
+        if (p.H.meta.ini) h.start = XlsImport.toDT(p.H.meta.ini) || h.start; if (p.H.meta.fimd) h.end = XlsImport.toDT(p.H.meta.fimd) || h.end;
+        h.updated = Date.now(); await DB.putHole(h); ids.push(h.id);
+      }
+      this._fitted = false; await this.reload(); busy(false);
+      if (this.current && ids.includes(this.current.id)) { this.current = this.migrate(await DB.getHole(this.current.id)); this.renderSide(); }
+      if (confirm(`✅ Descrições importadas em ${ids.length} furo(s).\n\nAbrir agora o 3D em perspectiva?`)) {
+        // área do 3D ajustada aos furos importados (perspectiva próxima, terreno semitransparente)
+        const hs = this.holes.filter(h => ids.includes(h.id)), la0 = hs.reduce((s, h) => s + h.lat, 0) / hs.length, lo0 = hs.reduce((s, h) => s + h.lon, 0) / hs.length;
+        const spread = Math.max(...hs.map(h => L.latLng(la0, lo0).distanceTo([h.lat, h.lon])));
+        $('#in-3d-radius').value = Math.round(Math.max(40, spread * 1.4 + 25)); App._op3d = 0.55; if ($('#in-3d-op')) $('#in-3d-op').value = 0.55;
+        this.closeSide(); $('#sel-3d-hole').value = ids.length === 1 ? ids[0] : ''; Viewer3D.built = false; this.show('3d');
+      }
+    } catch (e) { busy(false); alert('Erro ao importar planilha: ' + e.message); }
+  },
+
   // ---------- ABRIR COM BBX (arquivo tocado no WhatsApp / gerenciador) ----------
   initOpenWith() {
     const Cap = window.Capacitor, P = Cap && Cap.Plugins;
@@ -682,7 +772,8 @@ const App = window.App = {
   // descobre o formato pelo conteúdo (o WhatsApp não envia o nome do arquivo)
   async sniff(b) {
     const txt = n => new TextDecoder('latin1').decode(b.subarray(0, n));
-    if (b[0] === 0x50 && b[1] === 0x4B) { try { const z = await JSZip.loadAsync(b); if (z.file('furos.json')) return 'furos'; } catch { } return 'kmz'; }
+    if (b[0] === 0x50 && b[1] === 0x4B) { try { const z = await JSZip.loadAsync(b); if (z.file('furos.json')) return 'furos'; if (z.file('xl/workbook.xml')) return 'xlsx'; } catch { } return 'kmz'; }
+    if (b[0] === 0xD0 && b[1] === 0xCF) return 'xls';
     if (txt(4) === '%PDF') return 'pdf';
     if (txt(12).slice(2) === 'TrackMaker') return 'gtm';
     if (txt(12).slice(8) === '.FIT') return 'fit';
@@ -721,6 +812,8 @@ const App = window.App = {
 
   async importFile(f) {
     if (/\.(furos|zip)$/i.test(f.name)) return this.importPackage(f);
+    if (/\.(xlsx|xls|xlsm|ods)$/i.test(f.name)) return this.importDescriptions(f);
+    if (/\.csv$/i.test(f.name)) { try { await XlsImport.read(f); return this.importDescriptions(f); } catch { } }
     busy('Lendo ' + f.name + '…');
     try {
       const { points, tracks } = await Geo.importFile(f); busy(false);
@@ -817,8 +910,10 @@ const App = window.App = {
 
   // ---------- AJUSTES ----------
   async renderSettings() {
-    $('#set-prov').value = await AI.prov(); $('#prov-openai').hidden = $('#set-prov').value !== 'openai'; $('#prov-claude').hidden = $('#set-prov').value !== 'claude';
+    $('#set-prov').value = await AI.prov(); this.provUI($('#set-prov').value);
+    $('#set-gkey').value = (await DB.get('geminiKey')) || ''; $('#set-gmodel').value = (await DB.get('geminiModel')) || 'gemini-3.8-flash';
     $('#set-okey').value = (await DB.get('openaiKey')) || ''; $('#set-omodel').value = (await DB.get('openaiModel')) || 'gpt-4o-mini';
+    $('#set-sprefix').value = (await DB.get('samplePrefix')) ?? 'AM-';
     $('#set-dev').value = (await DB.get('devName')) || ''; $('#set-url').value = (await DB.get('supUrl')) || ''; $('#set-autoup').checked = !!(await DB.get('autoUp'));
     $('#set-key').value = (await DB.get('apiKey')) || ''; $('#set-model').value = (await DB.get('aiModel')) || 'claude-sonnet-5-5';
     $('#set-auto').checked = (await DB.get('aiAuto')) !== false; $('#set-avg').value = this.cfg.avg; $('#set-maxacc').value = this.cfg.maxAcc;
@@ -843,6 +938,7 @@ const App = window.App = {
       this.layers[this.layerOrder[this.layerIdx]].addTo(this.map); toast({ sat: 'Satélite', topo: 'Topográfico', osm: 'Ruas' }[this.layerOrder[this.layerIdx]], 1200);
     };
     $('#btn-offline').onclick = () => this.downloadArea();
+    $('#btn-map3d').onclick = () => { this.show('3d'); };
     $('#btn-filter').onclick = () => { $('#filter-pop').hidden = !$('#filter-pop').hidden; };
     $('#btn-contour').onclick = e => { this.showContours = !this.showContours; e.currentTarget.classList.toggle('on', this.showContours); this.drawContours(); };
     this.map.on('moveend', () => { if (this.showContours) { clearTimeout(this._cT); this._cT = setTimeout(() => this.drawContours(), 400); } });
@@ -856,7 +952,8 @@ const App = window.App = {
     $('#list-search').oninput = () => this.renderList();
     $('#photo-search').oninput = () => this.renderPhotos();
     const onFile = (id, fn) => $(id).onchange = e => { const f = e.target.files[0]; e.target.value = ''; f && fn(f); };
-    onFile('#file-import', f => this.importFile(f)); onFile('#file-import-map', f => this.importFile(f));
+    onFile('#file-import', f => this.importFile(f)); onFile('#file-xls', f => this.importDescriptions(f));
+    $('#btn-xls-model').onclick = () => Export.share('BBX_modelo_descricoes.xlsx', XlsImport.template()); onFile('#file-import-map', f => this.importFile(f));
     onFile('#file-gpsphoto', f => this.gpsPhoto(f)); onFile('#file-gpsphoto-cam', f => this.gpsPhoto(f)); onFile('#file-geopdf', f => this.importPdf(f)); onFile('#file-restore', f => this.restore(f));
     $('#btn-export-kml').onclick = () => Export.text('furos.kml', Geo.toKML(this.holes), 'application/vnd.google-earth.kml+xml');
     $('#btn-export-gpx').onclick = () => Export.text('furos.gpx', Geo.toGPX(this.holes), 'application/gpx+xml');
@@ -874,9 +971,12 @@ const App = window.App = {
     $('#btn-export-csv').onclick = () => Export.text('furos.csv', Export.csvAll(this.holes), 'text/csv');
     $('#btn-backup').onclick = () => this.backup();
     $('#set-key').onchange = e => DB.set('apiKey', e.target.value.trim());
-    $('#set-prov').onchange = e => { DB.set('aiProv', e.target.value); $('#prov-openai').hidden = e.target.value !== 'openai'; $('#prov-claude').hidden = e.target.value !== 'claude'; };
+    $('#set-prov').onchange = e => { DB.set('aiProv', e.target.value); this.provUI(e.target.value); };
+    $('#set-gkey').onchange = e => DB.set('geminiKey', e.target.value.trim());
+    $('#set-gmodel').onchange = e => DB.set('geminiModel', e.target.value.trim() || 'gemini-3.8-flash');
     $('#set-okey').onchange = e => DB.set('openaiKey', e.target.value.trim());
     $('#set-omodel').onchange = e => DB.set('openaiModel', e.target.value.trim() || 'gpt-4o-mini');
+    $('#set-sprefix').onchange = e => DB.set('samplePrefix', e.target.value.trim());
     $('#set-dev').onchange = e => DB.set('devName', e.target.value.trim());
     $('#set-url').onchange = e => DB.set('supUrl', e.target.value.trim());
     $('#set-autoup').onchange = e => { DB.set('autoUp', e.target.checked); if (e.target.checked) this.autoUpload(); };
@@ -893,7 +993,9 @@ const App = window.App = {
       $('#ai-test').textContent = 'testando…';
       try {
         const key = await AI.key(); if (!key) throw new Error('sem chave');
-        if ((await AI.prov()) === 'openai') {
+        if ((await AI.prov()) === 'gemini') {
+          const t = await AI.askGemini(null, 'Responda apenas OK', key, await AI.model()); if (!t) throw new Error('sem resposta');
+        } else if ((await AI.prov()) === 'openai') {
           const r = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
             body: JSON.stringify({ model: await AI.model(), max_completion_tokens: 20, messages: [{ role: 'user', content: 'Responda OK' }] }) });
           const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : r.status);
@@ -906,6 +1008,7 @@ const App = window.App = {
       } catch (e) { $('#ai-test').textContent = '❌ ' + e.message; }
     };
   },
+  provUI(p) { ['gemini', 'openai', 'claude'].forEach(k => $('#prov-' + k).hidden = k !== p); },
   async backupBlob() {
     const blob = await Export.packHoles(this.holes, true);
     return blob;

@@ -60,3 +60,9 @@ async function cachedBlob(url) {
   DB.putTile(url, b).catch(() => {});
   return b;
 }
+
+// Intervalos do furo: cada item tem "len" em metros (padrão 1 m; pode ser fração, ex.: 0,35 m = 35 cm)
+const fmtM = v => (Math.round(v * 100) / 100).toString().replace('.', ',');
+function depthOf(h) { return Math.round(h.meters.reduce((s, m) => s + (m.len ?? 1), 0) * 100) / 100; }
+function ivOf(h, i) { let de = 0; for (let k = 0; k < i; k++) de += h.meters[k].len ?? 1; const ate = de + ((h.meters[i] && h.meters[i].len) ?? 1); return { de: Math.round(de * 100) / 100, ate: Math.round(ate * 100) / 100 }; }
+function ivTxt(h, i) { const v = ivOf(h, i); return `${fmtM(v.de)}–${fmtM(v.ate)} m`; }
