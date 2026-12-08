@@ -1,0 +1,6 @@
+{
+  "appId": "br.com.furospesquisa.app",
+  "appName": "Furos de Pesquisa",
+  "webDir": "www",
+  "android": { "allowMixedContent": true }
+}

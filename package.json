@@ -1,0 +1,13 @@
+{
+  "name": "furos-pesquisa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "App Android para furos de pesquisa mineral",
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0"
+  }
+}

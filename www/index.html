@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Furos de Pesquisa</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">⛏ Furos de Pesquisa</div>
+  <nav>
+    <button data-view="map" class="active">Mapa</button>
+    <button data-view="list">Furos</button>
+    <button data-view="photos">Fotos</button>
+    <button data-view="3d">3D</button>
+  </nav>
+</header>
+
+<main>
+  <!-- MAPA -->
+  <section id="view-map" class="view active">
+    <div id="map"></div>
+    <div class="map-tools">
+      <button id="btn-gps" title="Minha localização">📍</button>
+      <button id="btn-add-gps" title="Novo furo na posição GPS">＋GPS</button>
+      <button id="btn-add-coord" title="Novo furo por coordenada">＋XY</button>
+      <button id="btn-add-tap" title="Toque no mapa para criar">＋Toque</button>
+      <label class="maptool-imp" title="Importar GTM / KMZ / KML / GPX">📂 Importar<input id="file-import-map" type="file" accept="*/*" hidden></label>
+      <button id="btn-layer" title="Trocar mapa base">🛰</button>
+    </div>
+    <div id="gps-info" class="gps-info">GPS: —</div>
+  </section>
+
+  <!-- LISTA -->
+  <section id="view-list" class="view">
+    <div class="toolbar">
+      <input id="list-search" type="search" placeholder="Buscar furo...">
+      <label class="btn">Importar KML/KMZ/GPX/GTM<input id="file-import" type="file" accept="*/*" hidden></label>
+      <button id="btn-export-kml" class="btn">Exportar KML</button>
+      <button id="btn-export-gpx" class="btn">Exportar GPX</button>
+      <button id="btn-backup" class="btn">Backup</button>
+      <label class="btn">Restaurar<input id="file-restore" type="file" accept=".json" hidden></label>
+    </div>
+    <div id="hole-list"></div>
+  </section>
+
+  <!-- FOTOS -->
+  <section id="view-photos" class="view">
+    <div class="toolbar">
+      <input id="photo-search" type="search" placeholder="Buscar fotos pelo nome do furo...">
+    </div>
+    <div id="photo-grid"></div>
+  </section>
+
+  <!-- 3D -->
+  <section id="view-3d" class="view">
+    <div id="three-wrap"></div>
+    <div class="three-tools">
+      <select id="sel-3d-hole"></select>
+      <label>Raio da área (m) <input id="in-3d-radius" type="number" value="300" min="50" max="5000" step="50"></label>
+      <label>Exagero vertical <input id="in-3d-exag" type="number" value="1" min="1" max="10" step="0.5"></label>
+      <label><input id="chk-3d-sat" type="checkbox" checked> Satélite</label>
+      <button id="btn-3d-load" class="btn">Gerar 3D</button>
+      <span id="status-3d"></span>
+    </div>
+    <div id="legend3d" class="legend3d"></div>
+  </section>
+</main>
+
+<!-- PAINEL LATERAL DO FURO -->
+<aside id="side" class="side">
+  <div class="side-head">
+    <h2 id="side-title">Furo</h2>
+    <button id="side-close" class="x">✕</button>
+  </div>
+  <div class="side-body" id="side-body"></div>
+</aside>
+
+<!-- DIALOGO COORDENADAS -->
+<dialog id="dlg-coord">
+  <form method="dialog" id="form-coord">
+    <h3>Novo furo por coordenada</h3>
+    <label>Nome <input name="name" required></label>
+    <label>Sistema
+      <select name="sys" id="coord-sys">
+        <option value="geo">Lat/Long (graus decimais)</option>
+        <option value="utm">UTM (WGS84 / SIRGAS2000)</option>
+      </select>
+    </label>
+    <div id="coord-geo">
+      <label>Latitude <input name="lat" type="number" step="any" placeholder="-19.912345"></label>
+      <label>Longitude <input name="lon" type="number" step="any" placeholder="-43.912345"></label>
+    </div>
+    <div id="coord-utm" hidden>
+      <label>Este (E) <input name="e" type="number" step="any"></label>
+      <label>Norte (N) <input name="n" type="number" step="any"></label>
+      <label>Fuso <input name="zone" type="number" value="23" min="1" max="60"></label>
+      <label>Hemisfério <select name="hem"><option value="S">Sul</option><option value="N">Norte</option></select></label>
+    </div>
+    <label>Cota (m, opcional) <input name="alt" type="number" step="any"></label>
+    <menu><button value="cancel" class="btn ghost">Cancelar</button><button value="ok" class="btn">Criar</button></menu>
+  </form>
+</dialog>
+
+<div id="viewer" class="viewer" hidden><img id="viewer-img"><button class="x" id="viewer-close">✕</button></div>
+<div id="toast"></div>
+
+<script src="lib/leaflet.js"></script>
+<script src="lib/jszip.min.js"></script>
+<script src="lib/togeojson.umd.js"></script>
+<script src="db.js"></script>
+<script src="geo.js"></script>
+<script src="app.js"></script>
+<script type="module" src="viewer3d.js"></script>
+</body>
+</html>
